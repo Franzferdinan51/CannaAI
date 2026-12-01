@@ -15,7 +15,14 @@ export async function GET(request: Request) {
       whereClause.metric = metric;
     }
     if (enabled !== null && enabled !== undefined) {
-      whereClause.enabled = enabled === 'true';
+      // Accept the common boolean spellings; an unrecognized value is
+      // ignored (no filter) rather than silently parsing as false.
+      const normalized = enabled.toLowerCase();
+      if (normalized === 'true' || normalized === '1' || normalized === 'yes') {
+        whereClause.enabled = true;
+      } else if (normalized === 'false' || normalized === '0' || normalized === 'no') {
+        whereClause.enabled = false;
+      }
     }
 
     const thresholds = await prisma.alertThreshold.findMany({

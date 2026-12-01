@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     // Calculate date range based on timeframe
     switch (timeframe) {
       case '1h':
-        startDate = startOfHour(subDays(endDate, 1));
+        startDate = new Date(endDate.getTime() - 60 * 60 * 1000);
         break;
       case '24h':
         startDate = startOfDay(subDays(endDate, 1));

@@ -180,7 +180,7 @@ describe('GET /api/analytics/metrics', () => {
     expect(mockPrisma.dataAggregation.findMany.mock.calls[0][0].where.period).toBe('daily');
   });
 
-  it("treats '1h' as start-of-hour one day ago, not one hour ago", async () => {
+  it("windows '1h' to exactly one hour ago (wave 30 fix)", async () => {
     const response = await getMetrics(
       new Request('http://localhost/api/analytics/metrics?timeframe=1h'),
     );
@@ -188,12 +188,10 @@ describe('GET /api/analytics/metrics', () => {
 
     const start = new Date(body.data.dateRange.start);
     const end = new Date(body.data.dateRange.end);
-    // subDays(end, 1) truncated to the hour: 24h plus the elapsed
-    // part of the current hour back, landing exactly on the hour
-    expect(end.getTime() - start.getTime()).toBeGreaterThanOrEqual(24 * 60 * 60 * 1000);
-    expect(end.getTime() - start.getTime()).toBeLessThan(25 * 60 * 60 * 1000);
-    expect(start.getMinutes()).toBe(0);
-    expect(start.getSeconds()).toBe(0);
+    // wave 29 pinned startOfHour(subDays(end, 1)) — a ~24h window
+    // wearing a 1h label; the window is now a true hour, matching
+    // the performance route
+    expect(end.getTime() - start.getTime()).toBe(60 * 60 * 1000);
   });
 
   it('slices the returned metrics to 100 but summarises the full result set', async () => {
@@ -628,10 +626,26 @@ describe('GET /api/analytics/thresholds', () => {
     expect(mockPrisma.alertThreshold.findMany.mock.calls[1][0].where).toEqual({ enabled: false });
   });
 
-  it('treats any enabled value other than the string "true" as false', async () => {
+  it('accepts the common boolean spellings for enabled (wave 30 fix)', async () => {
+    // wave 29 pinned enabled=yes parsing as false; yes/1 now parse as
+    // true and no/0 as false
     await getThresholds(new Request('http://localhost/api/analytics/thresholds?enabled=yes'));
+    expect(mockPrisma.alertThreshold.findMany.mock.calls[0][0].where).toEqual({ enabled: true });
 
-    expect(mockPrisma.alertThreshold.findMany.mock.calls[0][0].where).toEqual({ enabled: false });
+    await getThresholds(new Request('http://localhost/api/analytics/thresholds?enabled=1'));
+    expect(mockPrisma.alertThreshold.findMany.mock.calls[1][0].where).toEqual({ enabled: true });
+
+    await getThresholds(new Request('http://localhost/api/analytics/thresholds?enabled=no'));
+    expect(mockPrisma.alertThreshold.findMany.mock.calls[2][0].where).toEqual({ enabled: false });
+
+    await getThresholds(new Request('http://localhost/api/analytics/thresholds?enabled=0'));
+    expect(mockPrisma.alertThreshold.findMany.mock.calls[3][0].where).toEqual({ enabled: false });
+  });
+
+  it('ignores an unrecognized enabled value instead of filtering on false', async () => {
+    await getThresholds(new Request('http://localhost/api/analytics/thresholds?enabled=banana'));
+
+    expect(mockPrisma.alertThreshold.findMany.mock.calls[0][0].where).toEqual({});
   });
 
   it('combines metric and enabled filters', async () => {

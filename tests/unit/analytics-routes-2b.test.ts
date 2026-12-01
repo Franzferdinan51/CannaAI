@@ -470,9 +470,9 @@ describe('GET /api/analytics/sensors', () => {
     expect(body.data.summary.totalReadings).toBe(3);
     expect(body.data.summary.statusDistribution).toEqual({ normal: 2, warning: 1 });
     expect(body.data.summary.avgReading).toBeCloseTo(52 / 3);
-    // source divides the anomaly sum by ALL rows, not the non-null count:
-    // (0.5 + 0 + 1) / 3 = 0.5
-    expect(body.data.summary.avgAnomalyScore).toBeCloseTo(0.5);
+    // the anomaly average divides by the non-null count only:
+    // (0.5 + 1) / 2 = 0.75 (wave 30 fix — wave 29 divided by all rows)
+    expect(body.data.summary.avgAnomalyScore).toBeCloseTo(0.75);
 
     // BigInt COUNT(*) from SQLite is converted to a plain number
     expect(body.data.timeSeriesData[0].count).toBe(5);
@@ -488,8 +488,9 @@ describe('GET /api/analytics/sensors', () => {
     expect(s1.readings).toEqual([20, 22]);
     expect(s1.statuses).toEqual({ normal: 1, warning: 1 });
     expect(s1.avgReading).toBe(21);
-    // per-sensor anomaly average also divides by total readings: 0.5 / 2
-    expect(s1.avgAnomaly).toBeCloseTo(0.25);
+    // per-sensor anomaly average divides by that sensor's scored
+    // readings only: 0.5 / 1 = 0.5 (wave 30 fix)
+    expect(s1.avgAnomaly).toBeCloseTo(0.5);
     const s2 = stats.find((s: any) => s.sensorId === 's2');
     // a sensor with no room reports 'Unknown'
     expect(s2.room).toBe('Unknown');
@@ -546,13 +547,17 @@ describe('GET /api/analytics/sensors', () => {
     expect(where.sensorId).toEqual({ in: ['s1', 's2'] });
   });
 
-  it('leaves the query unfiltered when the room has no sensors', async () => {
+  it('scopes the query to nothing when the room has no sensors', async () => {
     mockPrisma.sensor.findMany.mockResolvedValue([]);
 
     await getSensors(new Request('http://localhost/api/analytics/sensors?roomId=empty-room'));
 
+    // wave 30 fix: an empty room used to leave the query unfiltered and
+    // return every sensor's analytics; it now matches no sensors at all
     const where = mockPrisma.sensorAnalytics.findMany.mock.calls[0][0].where;
-    expect(where.sensorId).toBeUndefined();
+    expect(where.sensorId).toEqual({ in: [] });
+    const alertWhere = mockPrisma.alert.findMany.mock.calls[0][0].where;
+    expect(alertWhere.sensorId).toEqual({ in: [] });
   });
 
   it('returns 500 when the analytics query fails', async () => {
@@ -670,7 +675,9 @@ describe('GET /api/analytics/sensors-optimized', () => {
     expect(body.data.summary.limit).toBe(100);
     expect(body.data.summary.statusDistribution).toEqual({ normal: 2, warning: 1 });
     expect(body.data.summary.avgReading).toBeCloseTo(52 / 3);
-    expect(body.data.summary.avgAnomalyScore).toBeCloseTo(0.5);
+    // non-null denominator, same wave 30 fix as the plain route:
+    // (0.5 + 1) / 2 = 0.75
+    expect(body.data.summary.avgAnomalyScore).toBeCloseTo(0.75);
 
     expect(body.data.timeSeriesData[0].count).toBe(7);
     expect(typeof body.data.timeSeriesData[0].count).toBe('number');
@@ -708,6 +715,19 @@ describe('GET /api/analytics/sensors-optimized', () => {
     expect(body.data.summary.avgReading).toBe(0);
     expect(body.data.summary.avgAnomalyScore).toBe(0);
     expect(body.data.summary.statusDistribution).toEqual({});
+  });
+
+  it('scopes the paginated query to nothing when the room has no sensors', async () => {
+    mockPrisma.sensor.findMany.mockResolvedValue([]);
+
+    await getSensorsOpt(new Request(
+      'http://localhost/api/analytics/sensors-optimized?roomId=empty-room',
+    ));
+
+    // wave 30 fix: the paginated query used to stay unfiltered for an
+    // empty room (only the raw time-series query guarded with AND 1=0)
+    const where = mockPaginate.mock.calls[0][2];
+    expect(where.sensorId).toEqual({ in: [] });
   });
 
   it('returns 500 when the paginated query fails', async () => {

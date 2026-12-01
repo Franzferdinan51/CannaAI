@@ -39,18 +39,22 @@ export async function GET(request: Request) {
       },
     };
 
-    if (sensorId) {
-      whereClause.sensorId = sensorId;
-    } else if (roomId) {
-      // Get all sensors in the room
+    // Resolve the room's sensors once; every section below scopes to
+    // this list. An empty list means the room has no sensors, so the
+    // queries must match nothing — never fall through to unfiltered.
+    let roomSensorIds: string[] | null = null;
+    if (!sensorId && roomId) {
       const sensors = await prisma.sensor.findMany({
         where: { locationId: roomId },
         select: { id: true },
       });
-      const sensorIds = sensors.map(s => s.id);
-      if (sensorIds.length > 0) {
-        whereClause.sensorId = { in: sensorIds };
-      }
+      roomSensorIds = sensors.map(s => s.id);
+    }
+
+    if (sensorId) {
+      whereClause.sensorId = sensorId;
+    } else if (roomSensorIds !== null) {
+      whereClause.sensorId = { in: roomSensorIds };
     }
 
     // Get sensor analytics data
@@ -78,9 +82,12 @@ export async function GET(request: Request) {
       avgReading: analytics.length > 0
         ? analytics.reduce((acc, item) => acc + item.reading, 0) / analytics.length
         : 0,
-      avgAnomalyScore: analytics.filter(a => a.anomalyScore !== null).length > 0
-        ? analytics.reduce((acc, item) => acc + (item.anomalyScore || 0), 0) / analytics.length
-        : 0,
+      avgAnomalyScore: (() => {
+        const scored = analytics.filter(a => a.anomalyScore !== null);
+        return scored.length > 0
+          ? scored.reduce((acc, item) => acc + (item.anomalyScore || 0), 0) / scored.length
+          : 0;
+      })(),
     };
 
     // Get time-series data for charts
@@ -95,7 +102,13 @@ export async function GET(request: Request) {
         COUNT(*) as count
       FROM SensorAnalytics
       WHERE timestamp >= ${startDate.getTime()} AND timestamp <= ${endDate.getTime()}
-      ${sensorId ? Prisma.sql`AND sensorId = ${sensorId}` : Prisma.empty}
+      ${sensorId
+        ? Prisma.sql`AND sensorId = ${sensorId}`
+        : roomSensorIds !== null
+          ? roomSensorIds.length > 0
+            ? Prisma.sql`AND sensorId IN (${Prisma.join(roomSensorIds)})`
+            : Prisma.sql`AND 1=0`
+          : Prisma.empty}
       GROUP BY hour, sensorId
       ORDER BY hour ASC
     ` as any[];
@@ -118,6 +131,7 @@ export async function GET(request: Request) {
           statuses: {},
           avgReading: 0,
           avgAnomaly: 0,
+          anomalyCount: 0,
         };
       }
       sensorStats[sid].readings.push(reading.reading);
@@ -125,15 +139,18 @@ export async function GET(request: Request) {
       sensorStats[sid].statuses[reading.status] = (sensorStats[sid].statuses[reading.status] || 0) + 1;
       if (reading.anomalyScore !== null) {
         sensorStats[sid].avgAnomaly += reading.anomalyScore;
+        sensorStats[sid].anomalyCount++;
       }
     }
 
-    // Calculate averages
+    // Calculate averages — the anomaly average divides by the number of
+    // readings that actually carry a score, not by all readings.
     Object.values(sensorStats).forEach((stats: any) => {
       if (stats.readings.length > 0) {
         stats.avgReading = stats.readings.reduce((a: number, b: number) => a + b, 0) / stats.readings.length;
       }
-      stats.avgAnomaly = stats.avgAnomaly / stats.totalReadings;
+      stats.avgAnomaly = stats.anomalyCount > 0 ? stats.avgAnomaly / stats.anomalyCount : 0;
+      delete stats.anomalyCount;
     });
 
     // Get alerts from sensor readings
@@ -143,7 +160,11 @@ export async function GET(request: Request) {
           gte: startDate,
           lte: endDate,
         },
-        ...(sensorId ? { sensorId } : {}),
+        ...(sensorId
+          ? { sensorId }
+          : roomSensorIds !== null
+            ? { sensorId: { in: roomSensorIds } }
+            : {}),
       },
       orderBy: { createdAt: 'desc' },
       take: 50,

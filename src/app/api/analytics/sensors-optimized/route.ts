@@ -54,9 +54,9 @@ export async function GET(request: Request) {
         })
       );
 
-      if (sensorIds.length > 0) {
-        whereClause.sensorId = { in: sensorIds.map(s => s.id) };
-      }
+      // Always scope to the room's sensors — an empty list means the
+      // room has none, so the query must match nothing, not everything.
+      whereClause.sensorId = { in: sensorIds.map(s => s.id) };
     }
 
     // Optimized include with depth control to prevent N+1
@@ -97,9 +97,12 @@ export async function GET(request: Request) {
       avgReading: analytics.length > 0
         ? analytics.reduce((acc, item) => acc + item.reading, 0) / analytics.length
         : 0,
-      avgAnomalyScore: analytics.filter(a => a.anomalyScore !== null).length > 0
-        ? analytics.reduce((acc, item) => acc + (item.anomalyScore || 0), 0) / analytics.length
-        : 0,
+      avgAnomalyScore: (() => {
+        const scored = analytics.filter(a => a.anomalyScore !== null);
+        return scored.length > 0
+          ? scored.reduce((acc, item) => acc + (item.anomalyScore || 0), 0) / scored.length
+          : 0;
+      })(),
     };
 
     // Prepare filter for raw query
