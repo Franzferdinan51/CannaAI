@@ -14,9 +14,9 @@
 // re-seeded in beforeEach.
 //
 // Honest-behavior notes pinned below:
-// - history GET collects `severity` into meta.filters but does NOT
-//   forward it to getNotificationHistory (the lib call gets only
-//   type / startDate / endDate / limit).
+// - history GET collects `severity` into meta.filters and forwards
+//   it to getNotificationHistory (the lib call gets type / severity /
+//   startDate / endDate / limit).
 // - templates routes have no try/catch: a prisma or seed failure
 //   rejects the handler instead of returning a 500 JSON body.
 
@@ -200,7 +200,7 @@ describe('GET /api/notifications/history', () => {
     expect(arg.endDate).toBeUndefined();
   });
 
-  it('echoes severity in meta.filters but does NOT forward it to the lib call', async () => {
+  it('echoes severity in meta.filters and forwards it to the lib call', async () => {
     const response = await get(
       'http://localhost/api/notifications/history?severity=critical',
       getHistory,
@@ -210,7 +210,7 @@ describe('GET /api/notifications/history', () => {
     expect(response.status).toBe(200);
     expect(body.meta.filters).toEqual({ severity: 'critical' });
     const arg = mockGetHistory.mock.calls[0][0];
-    expect(arg).not.toHaveProperty('severity');
+    expect(arg).toHaveProperty('severity', 'critical');
   });
 
   it('reports total 0 for an empty history', async () => {

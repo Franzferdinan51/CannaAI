@@ -117,11 +117,23 @@ describe('POST /api/sensors/[id]/analytics', () => {
 
   it('aggregates long windows into disclosed buckets of averages', async () => {
     // Three readings inside one 15-minute bucket, one in the next.
+    // Timestamps are aligned to the route's wall-clock bucket grid
+    // (floor to 900s): relative "minutes ago" fixtures straddle a
+    // bucket boundary for part of every hour and flake.
+    const bucketMs = 900 * 1000;
+    const currentBucketStart = Math.floor(Date.now() / bucketMs) * bucketMs;
+    const at = (ts: number, value: number) => ({
+      id: `r-${ts}-${value}`,
+      sensorId: 'sensor-1',
+      value,
+      data: null,
+      timestamp: new Date(ts),
+    });
     mockFindMany.mockResolvedValue([
-      reading(20, 10),
-      reading(18, 20),
-      reading(16, 30),
-      reading(2, 50),
+      at(currentBucketStart - bucketMs + 60 * 1000, 10),
+      at(currentBucketStart - bucketMs + 120 * 1000, 20),
+      at(currentBucketStart - bucketMs + 180 * 1000, 30),
+      at(currentBucketStart + 60 * 1000, 50),
     ]);
 
     const response = await post({ timeframe: '24h' });

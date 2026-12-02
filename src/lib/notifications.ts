@@ -413,6 +413,7 @@ export async function sendNotification(data: NotificationData): Promise<{
   const notification = await prisma.notification.create({
     data: {
       type: data.type,
+      severity: data.severity,
       title: data.title,
       message: data.message,
       metadata: data.metadata || {}
@@ -621,6 +622,10 @@ export async function getNotificationHistory(filters?: {
 
   if (filters?.type) {
     where.type = filters.type;
+  }
+
+  if (filters?.severity) {
+    where.severity = filters.severity;
   }
 
   if (filters?.startDate || filters?.endDate) {

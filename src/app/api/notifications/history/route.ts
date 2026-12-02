@@ -55,6 +55,7 @@ export async function GET(request: NextRequest) {
 
     const notifications = await getNotificationHistory({
       type: filters.type,
+      severity: filters.severity,
       startDate: filters.createdAt?.gte,
       endDate: filters.createdAt?.lte,
       limit
