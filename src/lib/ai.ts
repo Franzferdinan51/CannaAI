@@ -7,6 +7,7 @@
 import { executeAIWithFallback } from './ai-provider-detection';
 import { generateAnalysisPromptV2 } from './analysis-prompt-v2';
 import { normalizePlantAnalysisResult } from './plant-analysis-report-v2';
+import { withJsonOnlyRetry, JSON_ONLY_RETRY_SUFFIX } from './analysis-retry';
 
 export interface PlantHealthAnalysis {
   provider?: string;
@@ -91,7 +92,25 @@ export async function analyzePlantHealth(
     // ceiling caused healthy LM Studio requests to fail before completion.
     timeout: 600000,
   });
-  const report = normalizePlantAnalysisResult(result.result ?? result.content, {
+  // If the model answered with planning prose instead of JSON (the
+  // 2026-12-02 failure mode), retry once with an explicit JSON-only
+  // correction before accepting the score-0 fallback normalization.
+  const retried = await withJsonOnlyRetry(result.result ?? result.content, async () => {
+    const r = await executeAIWithFallback(
+      [{ role: 'user', content: prompt + JSON_ONLY_RETRY_SUFFIX }],
+      {
+        image: imageData,
+        model: context.model,
+        baseUrl: context.baseUrl,
+        primaryProvider: context.primaryProvider,
+        requireVision: true,
+        lmStudioOnly: true,
+        timeout: 600000,
+      }
+    );
+    return r.result ?? r.content;
+  });
+  const report = normalizePlantAnalysisResult(retried.raw, {
     imageAnalysis: true,
     provider: result.provider || 'unknown',
     processingTime: result.processingTime,

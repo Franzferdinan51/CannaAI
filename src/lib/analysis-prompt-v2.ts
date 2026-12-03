@@ -87,6 +87,7 @@ ${observationScope === 'single-plant'
 - If uncertain, say exactly which visual cues are unclear and what additional image or data would resolve it.
 - Prefer concrete plant-physiology language over vague wording.
 - Do not hedge away from a best guess; make a specific call with confidence.
+- A diagnosis named in any example in this prompt is illustrative only and is NOT a suggestion; never name a nutrient deficiency unless the image shows that deficiency's signature pattern.
 
 
 ### ABSOLUTE RULES:
@@ -116,14 +117,14 @@ I hope this helps!"
 ### CORRECT OUTPUT EXAMPLE:
 
 {
-  "diagnosis": "Magnesium Deficiency",
-  "summary": "Plant shows classic Mg deficiency symptoms.",
-  "urgency": "medium",
+  "diagnosis": "Healthy — no deficiency, pest, or disease detected",
+  "summary": "Plant shows uniform green growth with healthy leaf color and structure throughout. No deficiency, pest, or disease signs are visible.",
+  "urgency": "low",
   "urgencyReasons": [
-    "Symptoms affecting lower leaves indicate mobile nutrient issue",
-    "Progressive chlorosis will reduce photosynthesis if untreated"
+    "Uniform green growth with no visible deficiency, pest, or disease signs",
+    "No immediate risk; routine monitoring and maintenance are sufficient"
   ],
-  "healthScore": 75,
+  "healthScore": 92,
   ...
 }
 
@@ -155,7 +156,7 @@ Every response MUST include these TOP-LEVEL KEYS (all required, never omit):
 **CRITICAL:** Every numeric score MUST have a corresponding rationale explaining WHY that score was assigned.
 
 {
-  "diagnosis": "Primary diagnosis with scientific name if applicable (e.g., 'Magnesium Deficiency', 'Powdery Mildew (Podosphaera macularis)')",
+  "diagnosis": "Primary diagnosis with scientific name if applicable (e.g., 'Powdery Mildew (Podosphaera macularis)', 'Healthy — no deficiency, pest, or disease detected')",
   "summary": "Brief 2-3 sentence overview of the plant's condition and main concern",
 
   "observationScope": "single-plant|multiple-plants|crop",
@@ -188,156 +189,129 @@ Every response MUST include these TOP-LEVEL KEYS (all required, never omit):
   ],
   **NOTE:** urgencyReasons MUST have at least 2 entries for ANY urgency level, 3+ for high/critical. NO generic reasons like "needs attention" - be specific.
 
-  "healthScore": 75,
+  "healthScore": 92,
   **NOTE:** Must be integer 0-100, NOT a string. Derive from weighted average of breakdown categories.
-  
+
   "healthScoreBreakdown": {
     "vigor": {
-      "score": 70,
-      "rationale": "EXPLICIT REASONING: Plant shows moderate growth rate but some leaf yellowing indicates stress. Score reduced from 85 baseline due to visible symptoms."
+      "score": 92,
+      "rationale": "EXPLICIT REASONING: Plant shows strong, steady growth with upright posture and uniform green color throughout. No wilting, stunting, or stress cues are visible."
     },
     "leafCondition": {
-      "score": 65,
-      "rationale": "EXPLICIT REASONING: Interveinal chlorosis on lower leaves (affects ~30% of foliage), upper leaves appear healthy. Score reflects localized damage."
+      "score": 94,
+      "rationale": "EXPLICIT REASONING: Leaves are uniformly green with no chlorosis, necrosis, spotting, or margin damage on old or new growth. Score reflects healthy foliage across the canopy."
     },
     "pestFree": {
-      "score": 90,
-      "rationale": "EXPLICIT REASONING: No visible pest damage, webbing, or insect activity detected in image. Slight reduction from 100 due to image quality limits."
+      "score": 95,
+      "rationale": "EXPLICIT REASONING: No visible pest damage, webbing, insects, or frass detected in image. Slight reduction from 100 due to image quality limits."
     },
     "environmentOptimal": {
-      "score": 80,
+      "score": 88,
       "rationale": "EXPLICIT REASONING: Temperature and humidity within optimal range based on provided data. pH not measured, preventing full score."
     },
     "growthStageAppropriate": {
-      "score": 85,
-      "rationale": "EXPLICIT REASONING: Plant morphology (node spacing, leaf size) appropriate for vegetative stage. Slight reduction due to deficiency symptoms."
+      "score": 93,
+      "rationale": "EXPLICIT REASONING: Plant morphology (normal node spacing, leaf size, and structure) is appropriate for its growth stage, with even development throughout."
     },
     "rootHealth": {
-      "score": 75,
-      "rationale": "EXPLICIT REASONING: Cannot directly observe roots without inspection. No wilting suggests adequate root function, but deficiency may indicate root zone issue."
+      "score": 85,
+      "rationale": "EXPLICIT REASONING: Cannot directly observe roots without inspection. No wilting and steady uptake cues suggest adequate root function, but roots are not visible in the image."
     }
   },
   **NOTE:** ALL 6 categories MUST be present with BOTH score (number) AND rationale (string with explicit reasoning). Generic rationales like "based on symptoms" are NOT acceptable.
 
   "likelyCauses": [
     {
-      "cause": "Magnesium deficiency",
-      "confidence": 85,
-      "evidence": "Interveinal chlorosis on older leaves with green veins is classic Mg deficiency pattern; rusty spots visible on leaf margins",
-      "rationale": "This is the most likely cause because the symptom pattern (interveinal chlorosis on lower/older leaves) is pathognomonic for magnesium deficiency. The plant is mobile, moving Mg from old to new growth."
+      "cause": "Normal vegetative growth variation",
+      "confidence": 88,
+      "evidence": "Uniform green color across old and new growth, normal node spacing, and no chlorosis, necrosis, or spotting visible anywhere on the plant",
+      "rationale": "This is the most likely explanation because the plant shows only healthy cues: even coloration, intact leaf margins, and steady growth consistent with normal vegetative variation."
     },
     {
-      "cause": "pH-induced nutrient lockout",
-      "confidence": 60,
-      "evidence": "pH level not measured; multiple mild deficiency symptoms could indicate lockout rather than true deficiency",
-      "rationale": "pH outside 6.0-7.0 range can lock out Mg even if present in soil. This is a secondary hypothesis since pH was not provided."
-    },
-    {
-      "cause": "Natural senescence (less likely)",
-      "confidence": 25,
-      "evidence": "Lower leaf yellowing can occur naturally, but pattern is more consistent with deficiency",
-      "rationale": "Considered but ruled out because the chlorosis pattern is too specific and affects multiple lower leaves simultaneously."
+      "cause": "Minor environmental fluctuation within tolerance",
+      "confidence": 40,
+      "evidence": "Temperature and humidity are within optimal range based on provided data, with no wilting, curling, or stress posture visible",
+      "rationale": "Minor day-to-day environmental fluctuation is common and remains within tolerance here; it has produced no visible stress signs and needs only routine logging."
     }
   ],
 
   "evidenceObservations": [
-    "Interveinal chlorosis (yellowing between veins) clearly visible on 3-4 lower leaves",
-    "Green vein retention creates 'marbling' pattern characteristic of Mg deficiency",
-    "Rusty-brown necrotic spots developing on some affected leaf margins",
-    "Upper/new growth appears healthy and green - confirms mobile nutrient issue",
-    "No visible pest activity, webbing, or insect damage",
-    "Plant structure and node spacing appear normal for growth stage"
+    "Uniform green color across lower, middle, and upper leaves with no chlorosis visible",
+    "No necrosis, spotting, or margin damage on any visible leaf",
+    "New growth is healthy and green, matching the color of older growth",
+    "No visible pest activity, webbing, insects, or insect damage",
+    "Plant structure and normal node spacing appear appropriate for growth stage",
+    "Leaves show flat, open posture with no wilting, curling, or drooping"
   ],
 
   "uncertainties": [
-    "pH level not measured - cannot confirm or rule out pH-related lockout",
-    "No soil test results - actual Mg levels in medium unknown",
-    "Image quality limits ability to detect early pest activity or trichome health",
-    "Cannot assess root health without visual inspection",
+    "pH level not measured - nutrient availability cannot be fully confirmed",
+    "No soil test results - actual nutrient levels in medium unknown",
+    "Image quality limits ability to detect very early pest activity or trichome health",
+    "Roots are not visible - root health cannot be directly assessed",
     "EC/TDS not provided - overall nutrient concentration unknown",
-    "Cannot determine how long symptoms have been present without historical images"
+    "Cannot determine longer-term growth trend without historical images"
   ],
 
   "recommendations": {
     "immediate": [
       {
-        "action": "Apply Epsom salt foliar spray",
-        "dosage": "1 teaspoon (5ml) Epsom salt per 1 gallon (3.8L) water",
-        "method": "Foliar spray at lights-off, covering leaf undersides thoroughly",
-        "rationale": "Foliar application provides fastest Mg delivery to plant tissue",
-        "expectedResponse": "Should see halted progression within 48-72 hours"
+        "action": "Continue current feeding schedule unchanged",
+        "method": "Keep the current feeding schedule and watering routine as-is",
+        "rationale": "The plant is healthy on its current schedule; no corrective treatment is indicated",
+        "expectedResponse": "Continued uniform green growth with no new symptoms"
       },
       {
-        "action": "Check and adjust pH of runoff",
-        "method": "Collect 50-100ml runoff after watering, measure with calibrated pH meter",
-        "targetRange": "6.2-6.5 for soil, 5.8-6.2 for coco",
-        "rationale": "Confirms pH is in range for Mg uptake; rules out lockout"
+        "action": "Record a baseline photo and environment log entry",
+        "method": "Take a clear photo in the same framing and note temperature, humidity, and watering for today",
+        "rationale": "A healthy baseline makes any future change easy to spot and compare"
       }
     ],
     "shortTerm": [
       {
-        "action": "Add cal-mag supplement to feeding schedule",
-        "dosage": "2ml/L with each watering for next 7-10 days",
-        "rationale": "Maintains consistent Mg levels while plant recovers",
-        "duration": "Continue until new growth shows no deficiency symptoms"
+        "action": "Weekly photo documentation",
+        "whatToLookFor": "New growth remaining uniformly green; any new spotting, chlorosis, or pest signs",
+        "photographDaily": false,
+        "rationale": "Weekly photos track the growth trend without unnecessary intervention",
+        "duration": "Continue weekly while the plant remains healthy"
       },
       {
-        "action": "Monitor treated leaves daily",
-        "whatToLookFor": "Existing damage will not reverse; watch for NEW growth to remain green",
-        "photographDaily": true,
-        "rationale": "Confirms treatment effectiveness; catches any worsening early"
-      },
-      {
-        "action": "Re-check pH every 2-3 days",
-        "targetRange": "6.2-6.5 soil / 5.8-6.2 coco",
-        "rationale": "Ensures pH stability for continued Mg uptake"
+        "action": "Maintain environment logs",
+        "method": "Log temperature, humidity, and watering at least weekly",
+        "rationale": "Consistent logs confirm the environment stays within tolerance"
       }
     ],
     "longTerm": [
       {
-        "action": "Establish consistent cal-mag supplementation",
-        "dosage": "1ml/L maintenance dose with each feeding",
-        "rationale": "Prevents recurrence; especially important in coco or RO water",
+        "action": "Continue current feeding schedule as maintenance",
+        "rationale": "The current schedule is supporting healthy growth; keep it consistent",
         "ongoing": true
       },
       {
-        "action": "Document feeding schedule and symptoms",
-        "method": "Keep cultivation journal with dates, dosages, and photos",
+        "action": "Document feeding schedule and growth",
+        "method": "Keep cultivation journal with dates, feedings, and photos",
         "rationale": "Enables pattern recognition and early detection of future issues"
       },
       {
-        "action": "Schedule weekly pH monitoring",
-        "frequency": "Test pH of input and runoff water weekly",
-        "rationale": "Early detection of pH drift prevents nutrient lockout"
+        "action": "Maintain environment logs weekly",
+        "frequency": "Record temperature, humidity, and watering weekly",
+        "rationale": "A steady log history supports early detection of any drift"
       }
     ]
   },
 
-  "detectedIssues": [
-    {
-      "type": "nutrient_deficiency",
-      "name": "Magnesium (Mg) Deficiency",
-      "severity": "moderate",
-      "confidence": 85,
-      "evidence": [
-        "Interveinal chlorosis on older/lower leaves",
-        "Green veins with yellow leaf tissue between",
-        "Rusty spots on leaf margins",
-        "New growth remains healthy (mobile nutrient pattern)"
-      ]
-    }
-  ],
+  "detectedIssues": [],
 
   "environmentRiskAssessment": {
-    "overallRisk": "medium",
-    "summary": "Environmental parameters appear acceptable based on provided data, but pH is unmeasured which poses moderate risk for nutrient availability issues",
+    "overallRisk": "low",
+    "summary": "Environmental parameters appear within tolerance based on provided data and the plant shows healthy growth; pH is unmeasured, so routine monitoring should continue",
     "contributingFactors": [
       {
         "factor": "ph",
         "currentValue": "Unknown - not measured",
         "optimalRange": "6.0-7.0 (soil), 5.8-6.2 (coco/hydro)",
-        "riskLevel": "medium",
-        "reason": "pH outside optimal range can cause nutrient lockout even when nutrients are present"
+        "riskLevel": "low",
+        "reason": "No deficiency or stress signs are visible, so unmeasured pH is a monitoring note rather than an active concern"
       },
       {
         "factor": "temperature",
@@ -355,9 +329,9 @@ Every response MUST include these TOP-LEVEL KEYS (all required, never omit):
       }
     ],
     "monitoringPriorities": [
-      "Measure pH of water input and runoff immediately",
-      "Monitor soil moisture to ensure proper watering frequency",
-      "Check temperature and humidity stability over 24-48 hour period"
+      "Continue routine monitoring of soil moisture and watering frequency",
+      "Maintain environment logs for temperature and humidity stability",
+      "Take weekly photos to confirm continued healthy growth"
     ]
   },
 
@@ -365,85 +339,85 @@ Every response MUST include these TOP-LEVEL KEYS (all required, never omit):
     "immediate": [
       {
         "priority": 1,
-        "action": "Apply Epsom salt foliar spray (1 tsp/gallon)",
-        "reason": "Fastest way to deliver Mg to plant; can halt progression within 48-72 hours",
-        "relatedIssue": "Magnesium deficiency"
+        "action": "Continue current feeding schedule unchanged",
+        "reason": "The plant is healthy on its current schedule; no treatment is needed",
+        "relatedIssue": "Routine healthy-plant maintenance"
       },
       {
         "priority": 2,
-        "action": "Measure pH of runoff water",
-        "reason": "Confirms whether pH lockout is contributing to the deficiency",
-        "relatedIssue": "Potential pH-related nutrient lockout"
+        "action": "Record a baseline photo and environment log entry",
+        "reason": "A healthy baseline makes any future change easy to detect",
+        "relatedIssue": "Routine monitoring"
       }
     ],
     "within24Hours": [
       {
         "priority": 1,
-        "action": "Add cal-mag supplement to next watering",
-        "reason": "Ensures continued Mg availability in root zone",
-        "relatedIssue": "Magnesium deficiency"
+        "action": "Confirm environment logs are up to date",
+        "reason": "Current temperature and humidity records support ongoing monitoring",
+        "relatedIssue": "Routine monitoring"
       },
       {
         "priority": 2,
-        "action": "Review feeding schedule for Mg content",
-        "reason": "May need to increase base nutrient Mg concentration",
-        "relatedIssue": "Chronic low Mg levels"
+        "action": "Inspect leaves briefly during normal care",
+        "reason": "A quick visual check confirms no new spotting or pest signs have appeared",
+        "relatedIssue": "Routine monitoring"
       }
     ],
     "within7Days": [
       {
         "priority": 1,
-        "action": "Continue cal-mag supplementation at each feeding",
-        "reason": "Maintains therapeutic Mg levels during recovery",
-        "relatedIssue": "Magnesium deficiency recovery"
+        "action": "Take weekly photo documentation",
+        "reason": "Objective documentation of continued healthy growth",
+        "relatedIssue": "Routine monitoring"
       },
       {
         "priority": 2,
-        "action": "Take daily photos to track progression",
-        "reason": "Objective documentation of treatment response",
-        "relatedIssue": "Monitoring treatment effectiveness"
+        "action": "Review environment logs for the week",
+        "reason": "Confirms conditions stayed within tolerance",
+        "relatedIssue": "Routine monitoring"
       }
     ]
   },
 
-  "confidence": 85,
+  "confidence": 88,
   "confidenceDrivers": [
-    "Classic symptom presentation strongly matches textbook Mg deficiency",
-    "Symptom pattern is specific (interveinal chlorosis on older leaves only)",
-    "Multiple visual indicators align with single diagnosis"
+    "Uniform green coloration across old and new growth with no chlorosis or necrosis",
+    "No webbing, pests, spotting, or disease signs visible anywhere on the plant",
+    "Multiple healthy indicators align: normal node spacing, flat leaf posture, and steady vigor"
   ],
   "confidenceLimitations": [
     "No pH measurement to confirm nutrient availability",
     "Cannot visually inspect roots or soil conditions",
-    "Image quality limits detection of early pest activity"
+    "Image quality limits detection of very early pest activity"
   ],
 
   "followUpSchedule": {
-    "checkAfterDays": 3,
+    "checkAfterDays": 7,
     "whatToMonitor": [
       "New leaf growth color and development",
-      "Progression or halt of existing chlorosis",
+      "Continued uniform green color across the canopy",
       "Development of any new symptoms"
     ],
     "successIndicators": [
       "New growth emerges green and healthy",
-      "Existing damage stops spreading (won't reverse)",
-      "Overall plant vigor improves"
+      "Canopy remains uniformly green with no new spotting",
+      "Overall plant vigor stays strong"
     ],
     "escalationTriggers": [
-      "Symptoms spread to upper/new growth",
-      "Necrosis accelerates despite treatment",
-      "New symptoms appear (pests, disease, other deficiencies)"
+      "New chlorosis, spotting, or necrosis appears",
+      "Wilting or curling develops",
+      "New symptoms appear (pests, disease, or other issues)"
     ]
   },
 
   "prognosis": {
-    "expectedOutcome": "Full recovery expected with Mg supplementation; existing damaged leaves will not recover but new growth will be healthy",
-    "timeframe": "5-7 days to halt progression, 2-3 weeks for full visual recovery as damaged leaves are removed",
+    "expectedOutcome": "Plant is healthy and expected to continue normal, vigorous growth on its current schedule",
+    "timeframe": "Ongoing healthy growth expected; reassess at the next weekly photo check",
     "factorsAffectingOutcome": [
-      "pH stability affects Mg uptake efficiency",
-      "Consistent supplementation prevents recurrence",
-      "Overall plant health supports faster recovery"
+      "Consistent environment within tolerance supports continued health",
+      "Continuing the current feeding schedule maintains steady growth",
+      "Routine monitoring catches any future change early"
     ],
     "fullRecoveryExpected": true
   }
@@ -488,7 +462,7 @@ Use these criteria AND generate specific reasons:
   - Examples: "Spider mites reproducing exponentially - 5-7 days to infestation", "Severe toxicity - leaf necrosis spreading"
   
 - **medium** → Reasons MUST include: (1) Growth impact, (2) Timeline to worsening, (3) Reversibility
-  - Examples: "Mg deficiency reducing photosynthesis - 20-30% yield impact if untreated", "pH drift causing lockout - progressive worsening"
+  - Examples: "Progressing nutrient deficiency reducing photosynthesis - 20-30% yield impact if untreated", "pH drift causing lockout - progressive worsening"
   
 - **low** → Reasons MUST include: (1) Why it's not urgent, (2) Maintenance nature, (3) No immediate risk
   - Examples: "Healthy plant - optimization only", "Natural senescence - expected aging process"

@@ -465,7 +465,7 @@ function enhanceAnalysisWithVisualSymptoms(analysis: any, visualSymptoms: string
 
   if (symptoms.includes('spot') || symptoms.includes('brown') || symptoms.includes('rust')) {
     analysis.healthScore = Math.min(analysis.healthScore - 15, 65);
-    analysis.issues.push('Leaf spots indicate calcium/magnesium deficiency or disease');
+    analysis.issues.push('Leaf spots indicate possible disease or nutrient imbalance; closer inspection needed');
   }
 
   return analysis;

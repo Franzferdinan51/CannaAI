@@ -9,6 +9,7 @@ import { executeWithBailian } from '@/lib/ai-provider-bailian';
 import { executeWithOpenRouter } from '@/lib/ai-provider-openrouter';
 import { executeWithMiniMax } from '@/lib/ai-provider-minimax';
 import { normalizePlantAnalysisResult } from '@/lib/plant-analysis-report-v2';
+import { JSON_ONLY_RETRY_SUFFIX } from '@/lib/analysis-retry';
 import { flattenRecommendations, landAnalysisOnPlant } from '@/lib/analysis-landing';
 import { generateAnalysisPromptV2 } from '@/lib/analysis-prompt-v2';
 import { enrichReport, mergeEnrichmentWithAnalysis, validateEnrichedReport } from '@/lib/report-enrichment';
@@ -865,6 +866,56 @@ export async function POST(request: NextRequest) {
           ? analysisResult.detectedIssues.length
           : 0
       });
+
+      // JSON-ONLY RETRY: the model sometimes replies with planning prose
+      // instead of the JSON object (2026-12-02: "The user wants me to
+      // output a single JSON object... I need to: 1. Start with {...").
+      // That normalizes to a score-0 fallback. On the pinned LM Studio
+      // path, retry once with an explicit correction suffix before
+      // accepting the fallback; a failed or still-unstructured retry
+      // keeps the original result untouched.
+      if (!analysisResult.analysisMetadata?.parsedFromStructuredJson && usedProvider === 'lmstudio') {
+        const lmStudioModel = effectiveModel || (imageBase64ForAI
+          ? process.env.LM_STUDIO_VISION_MODEL || process.env.LM_STUDIO_MODEL
+          : process.env.LM_STUDIO_TEXT_MODEL || process.env.LM_STUDIO_MODEL);
+        try {
+          const retryRaw = await executeWithLMStudio(
+            [{ role: 'user', content: prompt + JSON_ONLY_RETRY_SUFFIX }],
+            {
+              image: imageBase64ForAI,
+              ...(lmStudioModel ? { model: lmStudioModel } : {}),
+              ...(effectiveBaseUrl ? { baseUrl: effectiveBaseUrl } : {}),
+              ...(effectiveApiKey ? { apiKey: effectiveApiKey } : {}),
+              temperature: 0.15,
+              useVision: !!imageBase64ForAI,
+              timeout: imageBase64ForAI ? 420000 : 120000,
+            }
+          );
+          const retryResult = normalizePlantAnalysisResult(retryRaw, {
+            inputParameters: { strain, leafSymptoms, phLevel, temperature, humidity, medium, growthStage, observationScope, expectedPlantCount },
+            imageAnalysis: !!imageBase64ForAI,
+            processingTime,
+            provider: usedProvider
+          });
+          if (retryResult.analysisMetadata?.parsedFromStructuredJson) {
+            analysisResult = retryResult;
+            log.info('analyze.json_retry_succeeded', {
+              urgency: analysisResult.urgency,
+              detectedIssues: Array.isArray(analysisResult.detectedIssues)
+                ? analysisResult.detectedIssues.length
+                : 0
+            });
+          } else {
+            log.warn('analyze.json_retry_unstructured', {
+              provider: usedProvider
+            });
+          }
+        } catch (retryError) {
+          log.warn('analyze.json_retry_failed', {
+            error: retryError instanceof Error ? retryError.message : 'Unknown error'
+          });
+        }
+      }
 
       // 🔬 ENRICHMENT PASS: Add production-quality explanations for medium/high urgency
       log.info('analyze.enrichment_started');
