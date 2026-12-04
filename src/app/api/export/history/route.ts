@@ -10,8 +10,12 @@ import { getLogger } from '@/lib/logger';
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get('limit') || '50');
-    const offset = parseInt(searchParams.get('offset') || '0');
+    // NaN guard: a non-numeric limit/offset falls back to the defaults
+    // instead of poisoning the pagination math (NaN serialized as null).
+    const rawLimit = parseInt(searchParams.get('limit') || '50');
+    const rawOffset = parseInt(searchParams.get('offset') || '0');
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 50;
+    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 0;
 
     const jobs = exportManager.listJobs();
     const paginatedJobs = jobs.slice(offset, offset + limit);

@@ -4,7 +4,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { exportManager, ExportOptions } from '@/lib/export-import-utils';
+import { backupManager, exportManager, ExportOptions } from '@/lib/export-import-utils';
 import { z } from 'zod';
 import { getLogger } from '@/lib/logger';
 
@@ -61,9 +61,28 @@ export async function POST(request: NextRequest) {
     // Create export job
     const jobId = await exportManager.createExportJob(options);
 
+    // Honor scheduleExport: an enabled request also creates a durable
+    // export schedule — the same Schedule rows POST /api/export/schedule
+    // writes and the automation engine executes when due. The config
+    // carries the validated (string-dated) filters so the scheduled runs
+    // reproduce this export. A disabled or absent scheduleExport creates
+    // no schedule.
+    let scheduleId: string | undefined;
+    if (validatedData.scheduleExport?.enabled) {
+      scheduleId = await backupManager.scheduleBackup(validatedData.scheduleExport.frequency, {
+        format: validatedData.format,
+        enabled: true,
+        filters: validatedData.filters,
+        includeMetadata: options.includeMetadata,
+        includeThumbnails: validatedData.includeThumbnails,
+        customFields: validatedData.customFields
+      });
+    }
+
     return NextResponse.json({
       success: true,
       jobId,
+      ...(scheduleId ? { scheduleId } : {}),
       message: 'Export job created successfully',
       status: 'pending'
     });

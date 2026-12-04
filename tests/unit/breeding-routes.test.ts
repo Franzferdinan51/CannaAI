@@ -11,8 +11,8 @@
 // driven only by the mocked prisma loaders.
 //
 // Honest-behavior notes pinned below:
-// - GET /crosses and GET /lineage have NO try/catch: a prisma failure
-//   rejects the handler instead of returning a 500 JSON body.
+// - GET /crosses and GET /lineage return a {success:false} 500 JSON
+//   envelope on prisma failure (wave 33 try/catch), like POST /crosses.
 // - POST /crosses catches everything and returns a generic
 //   'Failed to record cross' 500 — the underlying message never leaks.
 // - Referenced-id checks run in a fixed order (motherStrain,
@@ -181,10 +181,15 @@ describe('GET /api/breeding/crosses', () => {
     expect(body).toEqual({ success: true, crosses: [] });
   });
 
-  it('propagates a prisma failure instead of returning 500 JSON (no try/catch)', async () => {
+  it('returns a 500 JSON envelope on a prisma failure instead of rejecting', async () => {
     mockPrisma.breedingCross.findMany.mockRejectedValue(new Error('cross db down'));
 
-    await expect(getCrosses()).rejects.toThrow('cross db down');
+    const response = await getCrosses();
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ success: false, error: 'Failed to list crosses' });
+    expectSecurityHeaders(response);
   });
 });
 
@@ -554,16 +559,26 @@ describe('GET /api/breeding/lineage', () => {
     expect(body.pedigree).toBe('(Child Line × unknown father → Child Line S1)');
   });
 
-  it('propagates a strain lookup failure instead of returning 500 JSON (no try/catch)', async () => {
+  it('returns a 500 JSON envelope on a strain lookup failure instead of rejecting', async () => {
     mockPrisma.strain.findUnique.mockRejectedValue(new Error('lineage db down'));
 
-    await expect(lineageReq('?strainId=strain-mom')).rejects.toThrow('lineage db down');
+    const response = await lineageReq('?strainId=strain-mom');
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ success: false, error: 'Failed to build lineage' });
+    expectSecurityHeaders(response);
   });
 
-  it('propagates a cross lookup failure instead of returning 500 JSON (no try/catch)', async () => {
+  it('returns a 500 JSON envelope on a cross lookup failure instead of rejecting', async () => {
     seedLineage();
     mockPrisma.breedingCross.findFirst.mockRejectedValue(new Error('cross lookup down'));
 
-    await expect(lineageReq('?strainId=strain-mom')).rejects.toThrow('cross lookup down');
+    const response = await lineageReq('?strainId=strain-mom');
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ success: false, error: 'Failed to build lineage' });
+    expectSecurityHeaders(response);
   });
 });

@@ -70,9 +70,11 @@ export async function GET() {
       schedules
     });
   } catch (error) {
+    getLogger().error('export_schedule_list_failed', { error: error instanceof Error ? error.message : 'unknown' });
     return NextResponse.json({
       success: false,
-      error: 'Failed to retrieve scheduled exports'
+      error: 'Failed to retrieve scheduled exports',
+      message: error instanceof Error ? error.message : 'Unknown error'
     }, { status: 500 });
   }
 }

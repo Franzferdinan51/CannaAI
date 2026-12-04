@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { buildLineage, pedigreeString, type LineageLoaders } from '@/lib/breeding';
+import { getLogger } from '@/lib/logger';
 
 function addSecurityHeaders(response: NextResponse) {
   response.headers.set('X-Content-Type-Options', 'nosniff');
@@ -35,17 +36,25 @@ export async function GET(request: NextRequest) {
     }),
   };
 
-  const tree = await buildLineage(strainId, loaders);
-  if (!tree) {
+  try {
+    const tree = await buildLineage(strainId, loaders);
+    if (!tree) {
+      return addSecurityHeaders(NextResponse.json(
+        { success: false, error: 'Strain not found' },
+        { status: 404 },
+      ));
+    }
+
+    return addSecurityHeaders(NextResponse.json({
+      success: true,
+      lineage: tree,
+      pedigree: pedigreeString(tree),
+    }));
+  } catch (error) {
+    getLogger().error('breeding.lineage_error', { error: error instanceof Error ? error.message : 'unknown' });
     return addSecurityHeaders(NextResponse.json(
-      { success: false, error: 'Strain not found' },
-      { status: 404 },
+      { success: false, error: 'Failed to build lineage' },
+      { status: 500 },
     ));
   }
-
-  return addSecurityHeaders(NextResponse.json({
-    success: true,
-    lineage: tree,
-    pedigree: pedigreeString(tree),
-  }));
 }

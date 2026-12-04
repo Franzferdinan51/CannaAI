@@ -13,12 +13,14 @@
 // re-seeded in beforeEach. `path.basename` stays real (pure).
 //
 // Honest-behavior notes pinned below:
-// - POST /create validates `scheduleExport` but never forwards it to
-//   exportManager.createExportJob — the options object has no such key.
+// - POST /create with scheduleExport.enabled creates a durable export
+//   schedule via backupManager.scheduleBackup (wave 33) and returns
+//   its scheduleId; enabled:false / absent creates none. The job
+//   options object itself still carries no scheduleExport key.
 // - POST /create GET (options listing) has a try/catch whose 500 branch
 //   nothing in the handler can reach; it is not force-tested.
-// - GET /schedule's 500 body has NO `message` field, unlike its
-//   POST/DELETE siblings.
+// - GET /history falls back to the default pagination when limit /
+//   offset are non-numeric (wave 33 NaN guard).
 
 const mockCreateExportJob = jest.fn();
 const mockListJobs = jest.fn();
@@ -180,15 +182,75 @@ describe('POST /api/export/create', () => {
     expect(options.filters.dateRange).toBeUndefined();
   });
 
-  it('validates scheduleExport but does NOT forward it into the job options', async () => {
+  it('forwards an enabled scheduleExport into a durable schedule and returns its id', async () => {
     const response = await post({
       format: 'json',
       scheduleExport: { frequency: 'weekly', enabled: true },
     });
+    const body = await response.json();
 
     expect(response.status).toBe(200);
+    expect(body.scheduleId).toBe('sched-new');
     const options = mockCreateExportJob.mock.calls[0][0];
     expect(options).not.toHaveProperty('scheduleExport');
+    expect(mockScheduleBackup).toHaveBeenCalledTimes(1);
+    expect(mockScheduleBackup).toHaveBeenCalledWith('weekly', {
+      format: 'json',
+      enabled: true,
+      filters: undefined,
+      includeMetadata: true,
+      includeThumbnails: undefined,
+      customFields: undefined,
+    });
+  });
+
+  it('carries the validated filters and options into the scheduled config', async () => {
+    await post({
+      format: 'csv',
+      filters: { plantIds: ['plant-1'] },
+      includeMetadata: false,
+      customFields: ['plants'],
+      scheduleExport: { frequency: 'daily', enabled: true },
+    });
+
+    expect(mockScheduleBackup).toHaveBeenCalledWith('daily', {
+      format: 'csv',
+      enabled: true,
+      filters: { plantIds: ['plant-1'] },
+      includeMetadata: false,
+      includeThumbnails: undefined,
+      customFields: ['plants'],
+    });
+  });
+
+  it('creates no schedule when scheduleExport is disabled or absent', async () => {
+    const disabled = await post({
+      format: 'json',
+      scheduleExport: { frequency: 'weekly', enabled: false },
+    });
+    const disabledBody = await disabled.json();
+    expect(disabled.status).toBe(200);
+    expect(disabledBody).not.toHaveProperty('scheduleId');
+
+    const absent = await post({ format: 'json' });
+    const absentBody = await absent.json();
+    expect(absent.status).toBe(200);
+    expect(absentBody).not.toHaveProperty('scheduleId');
+
+    expect(mockScheduleBackup).not.toHaveBeenCalled();
+  });
+
+  it('returns 500 when schedule creation fails after the job was created', async () => {
+    mockScheduleBackup.mockRejectedValue(new Error('cron store down'));
+
+    const response = await post({
+      format: 'json',
+      scheduleExport: { frequency: 'weekly', enabled: true },
+    });
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ success: false, error: 'Failed to create export job', message: 'cron store down' });
   });
 
   it('rejects an unknown format with 400 Validation failed and creates nothing', async () => {
@@ -302,6 +364,15 @@ describe('GET /api/export/history', () => {
     expect(body.jobs).toEqual([]);
     expect(body.total).toBe(3);
     expect(body.pagination.hasMore).toBe(false);
+  });
+
+  it('falls back to the default pagination for non-numeric limit/offset', async () => {
+    const response = await get('http://localhost/api/export/history?limit=abc&offset=xyz', getHistory);
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.jobs).toEqual(JOBS);
+    expect(body.pagination).toEqual({ limit: 50, offset: 0, hasMore: false });
   });
 
   it('returns 500 with the thrown message when listing jobs fails', async () => {
@@ -443,7 +514,11 @@ describe('GET /api/export/schedule', () => {
     const body = await response.json();
 
     expect(response.status).toBe(500);
-    expect(body).toEqual({ success: false, error: 'Failed to retrieve scheduled exports' });
+    expect(body).toEqual({
+      success: false,
+      error: 'Failed to retrieve scheduled exports',
+      message: 'schedule db down',
+    });
   });
 });
 

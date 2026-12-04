@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
-import { withRequest } from '@/lib/logger';
+import { getLogger, withRequest } from '@/lib/logger';
 
 const CrossSchema = z.object({
   name: z.string().min(1).max(120),
@@ -41,11 +41,19 @@ const crossInclude = {
  * GET /api/breeding/crosses — list recorded crosses, newest first.
  */
 export async function GET() {
-  const crosses = await prisma.breedingCross.findMany({
-    orderBy: { crossDate: 'desc' },
-    include: crossInclude,
-  });
-  return addSecurityHeaders(NextResponse.json({ success: true, crosses }));
+  try {
+    const crosses = await prisma.breedingCross.findMany({
+      orderBy: { crossDate: 'desc' },
+      include: crossInclude,
+    });
+    return addSecurityHeaders(NextResponse.json({ success: true, crosses }));
+  } catch (error) {
+    getLogger().error('breeding.cross_list_error', { error: error instanceof Error ? error.message : 'unknown' });
+    return addSecurityHeaders(NextResponse.json(
+      { success: false, error: 'Failed to list crosses' },
+      { status: 500 },
+    ));
+  }
 }
 
 /**
