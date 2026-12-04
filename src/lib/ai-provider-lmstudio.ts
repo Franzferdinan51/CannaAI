@@ -417,6 +417,70 @@ function getConfiguredModel(type: 'vision' | 'text'): string {
   return process.env.LM_STUDIO_TEXT_MODEL || process.env.LM_STUDIO_MODEL || LM_STUDIO_TEXT_MODEL || '';
 }
 
+
+async function fetchNativeCatalogEntries(apiKeyOverride?: string): Promise<Array<{ key: string; loaded: boolean }> | null> {
+  const baseUrl = cacheBaseUrl || getLMStudioBaseUrl();
+  try {
+    const response = await fetchWithTimeout(`${baseUrl}/api/v1/models`, {
+      method: 'GET',
+      headers: getHeaders(false, apiKeyOverride),
+    }, 5000);
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (!Array.isArray(data?.models)) return null;
+    const entries: Array<{ key: string; loaded: boolean }> = [];
+    for (const model of data.models) {
+      const key = typeof model?.key === 'string' && model.key
+        ? model.key
+        : typeof model?.id === 'string' && model.id ? model.id : null;
+      if (!key) continue;
+      entries.push({
+        key,
+        loaded: Array.isArray(model?.loaded_instances) && model.loaded_instances.length > 0,
+      });
+    }
+    return entries;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Self-heal for the deployment pin: when the pinned model exists in LM
+ * Studio's catalog but has no loaded instance, ask LM Studio to load
+ * that exact model and confirm it is loaded afterwards. Returns false
+ * when the pin is not in the catalog at all or the load cannot be
+ * confirmed; the caller then refuses, exactly as before.
+ */
+async function tryLoadPinnedModel(pinned: string, apiKeyOverride?: string): Promise<boolean> {
+  const entries = await fetchNativeCatalogEntries(apiKeyOverride);
+  if (!entries) return false;
+  const entry = entries.find(e => e.key === pinned || e.key.endsWith(`/${pinned}`));
+  if (!entry) return false;
+  if (entry.loaded) return true;
+
+  const baseUrl = cacheBaseUrl || getLMStudioBaseUrl();
+  try {
+    const response = await fetchWithTimeout(`${baseUrl}/api/v1/models/load`, {
+      method: 'POST',
+      headers: getHeaders(true, apiKeyOverride),
+      body: JSON.stringify({ model: entry.key }),
+    }, 240000);
+    if (!response.ok) return false;
+  } catch {
+    return false;
+  }
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const models = await getAvailableModels(true, undefined, apiKeyOverride);
+    if (models.includes(pinned)) return true;
+    const after = await fetchNativeCatalogEntries(apiKeyOverride);
+    if (after?.find(e => e.key === entry.key)?.loaded) return true;
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  return false;
+}
+
 /**
  * Vision analysis is pinned by deployment configuration
  * (LM_STUDIO_VISION_MODEL). The pin always wins:
@@ -427,19 +491,33 @@ function getConfiguredModel(type: 'vision' | 'text'): string {
  *   (or a different server) than the operator configured.
  * - Availability is judged against the deployment's own LM Studio
  *   endpoint, never a caller-supplied URL.
+ * - If the pinned model is in LM Studio's catalog but not loaded (LM
+ *   Studio evicts idle models, and its JIT toggle has flipped before),
+ *   the provider asks LM Studio to load that exact model first and
+ *   refuses only if the load cannot be confirmed. Loading the pin is
+ *   not substitution: no other model is ever loaded or used instead.
  * - If the pinned model cannot be confirmed available and vision-capable,
  *   this throws an explicit error. It never substitutes another vision
  *   model: a wrong local model can produce confident nonsense, and some
  *   local vision models are known to crash the LM Studio server.
  */
 async function resolvePinnedVisionModel(pinned: string, apiKeyOverride?: string): Promise<string> {
-  const available = await getAvailableModels(false, undefined, apiKeyOverride);
+  let available = await getAvailableModels(false, undefined, apiKeyOverride);
   const visionCatalog = await getVisionModelCatalog(undefined, apiKeyOverride);
 
   if (available.length === 0) {
     throw new Error(
       `Pinned vision model "${pinned}" (LM_STUDIO_VISION_MODEL) could not be verified: LM Studio returned no available models. Refusing to substitute another vision model.`,
     );
+  }
+
+  if (!available.includes(pinned)) {
+    // The pin may be installed but unloaded. Try to load the pinned
+    // model itself before refusing; substitution is still never an
+    // option, and a failed load falls through to the refusal below.
+    if (await tryLoadPinnedModel(pinned, apiKeyOverride)) {
+      available = await getAvailableModels(true, undefined, apiKeyOverride);
+    }
   }
 
   if (!available.includes(pinned)) {
