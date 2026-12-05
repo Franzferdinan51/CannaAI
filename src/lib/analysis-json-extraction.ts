@@ -406,6 +406,103 @@ function hasRequiredKeys(obj: AnalysisRecord): boolean {
 }
 
 /**
+ * Drop dangling bare keys: a quoted string sitting in object key position
+ * that is NOT followed by a colon (e.g. `"rationale"` right before `}` or
+ * `,`). Small vision models emit these — the key is written, its value
+ * never arrives — and one instance makes the whole object unparseable.
+ *
+ * Wave 35, from the 2026-12-05 live failure: a complete, otherwise valid
+ * "Healthy" verdict (healthScore 92) degraded to the score-0 fallback
+ * because two likelyCauses entries ended in a bare `"rationale"`.
+ *
+ * The scan is string- and nesting-aware: a string is only a candidate
+ * when the innermost open container is an object and the previous
+ * significant character is `{` or `,` (key expected). Strings after `:`
+ * (values) and strings inside arrays are never touched. Removal takes
+ * one adjacent comma with the key so no `,,` or leading-comma is left.
+ */
+function dropDanglingBareKeys(input: string): string {
+  type Removal = { start: number; end: number };
+  const removals: Removal[] = [];
+  const stack: string[] = [];
+  let lastSigIndex = -1;
+  let lastSigChar = '';
+  let i = 0;
+
+  const nextSigIndex = (from: number): number => {
+    let j = from;
+    while (j < input.length && /\s/.test(input[j])) j++;
+    return j;
+  };
+
+  while (i < input.length) {
+    const ch = input[i];
+
+    if (ch === '"') {
+      // Parse the full string token (escape-aware).
+      let j = i + 1;
+      while (j < input.length) {
+        if (input[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (input[j] === '"') break;
+        j++;
+      }
+      const stringEnd = Math.min(j, input.length - 1); // index of closing quote (or EOF)
+
+      const inObjectKeyPosition =
+        stack[stack.length - 1] === '{' &&
+        (lastSigChar === '{' || lastSigChar === ',');
+      if (inObjectKeyPosition) {
+        const after = nextSigIndex(stringEnd + 1);
+        const afterChar = after < input.length ? input[after] : '';
+        if (afterChar === '}' || afterChar === ',') {
+          if (lastSigChar === ',') {
+            // `"a": 1, "key" }` / `"a": 1, "key", "b": 2` — take the
+            // preceding comma with the key; a following comma (if any)
+            // remains as the separator.
+            removals.push({ start: lastSigIndex, end: stringEnd + 1 });
+          } else if (afterChar === ',') {
+            // `{ "key", "b": 2 }` — take the following comma instead.
+            removals.push({ start: i, end: after + 1 });
+          } else {
+            // `{ "key" }` — the key alone.
+            removals.push({ start: i, end: stringEnd + 1 });
+          }
+        }
+      }
+
+      lastSigIndex = stringEnd;
+      lastSigChar = '"';
+      i = stringEnd + 1;
+      continue;
+    }
+
+    if (ch === '{' || ch === '[') {
+      stack.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      stack.pop();
+    }
+    if (!/\s/.test(ch)) {
+      lastSigIndex = i;
+      lastSigChar = ch;
+    }
+    i++;
+  }
+
+  if (removals.length === 0) {
+    return input;
+  }
+
+  let out = input;
+  for (const r of removals.sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, r.start) + out.slice(r.end);
+  }
+  return out;
+}
+
+/**
  * Attempt to repair common JSON syntax errors
  */
 function repairPartialJson(jsonStr: string): string | null {
@@ -417,6 +514,11 @@ function repairPartialJson(jsonStr: string): string | null {
 
   // Remove markdown code blocks if present
   repaired = repaired.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '');
+
+  // Drop dangling bare keys (a quoted key with no colon/value) before the
+  // other passes — their stray commas are cleaned up by the trailing-comma
+  // fix below.
+  repaired = dropDanglingBareKeys(repaired);
 
   // Fix trailing commas before } or ]
   repaired = repaired.replace(/,\s*}/g, '}').replace(/,\s*]/g, ']');

@@ -112,3 +112,63 @@ describe('JSON_ONLY_RETRY_SUFFIX', () => {
     expect(JSON_ONLY_RETRY_SUFFIX).toContain('begin with { and end with }');
   });
 });
+
+// Wave 35: the 2026-12-05 live failure — the vision model returned a
+// complete, fenced JSON verdict except two `"rationale"` bare keys with
+// no colon or value in likelyCauses. One dangling key made the whole
+// object unparseable and the run stored the score-0 fallback even though
+// the verdict itself (healthScore 92, Healthy) was sound. The repair pass
+// now drops dangling bare keys; these tests pin that salvage.
+const DANGLING_BARE_KEY_FENCED = [
+  '```json',
+  '{',
+  '  "diagnosis": "Healthy — no deficiency, pest, or disease detected",',
+  '  "summary": "Plant shows uniform green growth with healthy leaf color and structure throughout.",',
+  '  "urgency": "low",',
+  '  "healthScore": 92,',
+  '  "likelyCauses": [',
+  '    {',
+  '      "cause": "Normal healthy growth",',
+  '      "confidence": 90,',
+  '      "evidence": "Uniform green color across old and new growth",',
+  '      "rationale"',
+  '    },',
+  '    {',
+  '      "cause": "Minor environmental fluctuation within tolerance",',
+  '      "confidence": 40,',
+  '      "evidence": "Temperature and humidity are within optimal range",',
+  '      "rationale"',
+  '    }',
+  '  ]',
+  '}',
+  '```',
+].join('\n');
+
+describe('dangling bare keys (wave 35 salvage)', () => {
+  it('salvages the 2026-12-05 response shape instead of storing the fallback', () => {
+    const parsed = parseAnalysisPayload(DANGLING_BARE_KEY_FENCED, 'lmstudio');
+    expect(parsed.parsedFromStructuredJson).toBe(true);
+    expect(parsed.structuredResult.diagnosis).toBe(
+      'Healthy — no deficiency, pest, or disease detected',
+    );
+    expect(parsed.structuredResult.healthScore).toBe(92);
+  });
+
+  it('drops a bare key that sits before a comma mid-object', () => {
+    const parsed = parseAnalysisPayload(
+      '{"diagnosis":"Healthy","summary":"ok","urgency":"low","healthScore":92,"rationale", "extra": 1}',
+      'lmstudio',
+    );
+    expect(parsed.parsedFromStructuredJson).toBe(true);
+    expect(parsed.structuredResult.healthScore).toBe(92);
+  });
+
+  it('does not touch strings inside arrays or valid key/value pairs', () => {
+    const parsed = parseAnalysisPayload(
+      '{"diagnosis":"Healthy","summary":"ok","urgency":"low","healthScore":92,"tags":["rationale","confidence"],"likelyCauses":[{"cause":"x","rationale":"because"}]}',
+      'lmstudio',
+    );
+    expect(parsed.parsedFromStructuredJson).toBe(true);
+    expect(parsed.structuredResult.diagnosis).toBe('Healthy');
+  });
+});
