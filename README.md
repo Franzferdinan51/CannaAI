@@ -82,6 +82,26 @@ If authentication is disabled, the bearer header can be omitted. The model catal
 
 If LM Studio is stopped or no model is loaded, CannaAI reports the provider as unavailable and keeps the rest of the application usable.
 
+## Recommended models — the hemp-agri family (Hugging Face)
+
+CannaAI works with any model LM Studio can serve, but it is developed
+and benched against our own fine-tunes: the **hemp-agri** family,
+trained for cannabis/hemp cultivation knowledge and published on
+Hugging Face. Each repo holds the newest version of its line — start
+with these.
+
+Vision (photo analysis):
+
+- **[MiniCPM-V 4.7 1B hemp-agri](https://huggingface.co/Duckets/minicpm-v-4.7-hemp-agri)** — the recommended vision model. Small, fast, and the model family CannaAI's analysis pipeline is tuned around; point `LM_STUDIO_VISION_MODEL` at its LM Studio ID.
+- **[Ornith 1.5 9B hemp-agri](https://huggingface.co/Duckets/ornith-1.5-9b-hemp-agri)** — larger vision+language model, the current bench champion of the family when you have the RAM for it.
+- **[LFM3-VL 2B hemp-agri](https://huggingface.co/Duckets/lfm3-vl-2b-hemp-agri)** — earlier vision line, kept for comparison.
+
+Text (chat and cultivation advice):
+
+- **[MiniCPM5 2B hemp-agri](https://huggingface.co/Duckets/minicpm5-hemp-agri)** — text-only hemp/cannabis knowledge model.
+
+Training data: **[Duckets/hemp-agri-dataset](https://huggingface.co/datasets/Duckets/hemp-agri-dataset)**.
+
 ## OpenClaw integration
 
 CannaAI treats OpenClaw as a separate agent runtime. It uses the authenticated OpenClaw Gateway through the ACP transport; it does not copy OpenClaw credentials or pretend that the Gateway is a generic unauthenticated HTTP API.
@@ -122,6 +142,8 @@ CANNAAI_IMAGE_PROVIDER="hermes"
 ```
 
 Provider discovery and `/api/health-check` use the same detection logic, so a configured authenticated proxy or API server is represented consistently. Agent Evolver and the old model-conversion tooling are no longer part of the application.
+
+For Hermes as an *operator* of the whole grow system (not just a chat provider), the **cannaai-system plugin** on this repo's `hermes-plugin` branch gives Hermes native tools for both halves of the system — AC Infinity controllers + Spectron camera and the CannaAI app. See `integrations/hermes-plugin/cannaai-system/` on that branch.
 
 ## Phone and remote camera workflow
 
