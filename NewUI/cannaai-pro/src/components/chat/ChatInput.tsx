@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { promptDialog } from '@/lib/dialogs';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Send,
@@ -308,16 +309,16 @@ export function ChatInput({
   }, [handleImageUpload, handleFileUpload]);
 
   // Template handling
-  const handleTemplateSelect = useCallback((template: ChatTemplate) => {
+  const handleTemplateSelect = useCallback(async (template: ChatTemplate) => {
     if (template.variables && template.variables.length > 0) {
       // Show template variable input dialog
       const variables: Record<string, any> = {};
-      template.variables.forEach(variable => {
-        const value = prompt(`Enter ${variable.label}${variable.required ? ' (required)' : ''}:`, String(variable.defaultValue || ''));
+      for (const variable of template.variables) {
+        const value = await promptDialog(`Enter ${variable.label}${variable.required ? ' (required)' : ''}:`, String(variable.defaultValue || ''));
         if (value || !variable.required) {
           variables[variable.name] = value || variable.defaultValue;
         }
-      });
+      }
       onTemplateSelect?.(template, variables);
     } else {
       onTemplateSelect?.(template);

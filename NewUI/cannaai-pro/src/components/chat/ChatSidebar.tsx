@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import { confirmDialog } from '@/lib/dialogs';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   MessageSquare,
@@ -204,7 +205,7 @@ export function ChatSidebar({
   };
 
   // Handle conversation actions
-  const handleConversationAction = (action: string, conversationId: string) => {
+  const handleConversationAction = async (action: string, conversationId: string) => {
     switch (action) {
       case 'star':
         onStar(conversationId);
@@ -212,11 +213,13 @@ export function ChatSidebar({
       case 'archive':
         onArchive(conversationId);
         break;
-      case 'delete':
-        if (confirm('Are you sure you want to delete this conversation?')) {
+      case 'delete': {
+        const confirmed = await confirmDialog('Are you sure you want to delete this conversation?', 'Delete');
+        if (confirmed) {
           onDelete(conversationId);
         }
         break;
+      }
       default:
         break;
     }

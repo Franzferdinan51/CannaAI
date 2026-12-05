@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import { confirmDialog } from '@/lib/dialogs';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   MessageSquare,
@@ -183,8 +184,8 @@ export function ConversationManager({
     setSelectedConversations(new Set());
   };
 
-  const bulkDelete = () => {
-    if (confirm(`Are you sure you want to delete ${selectedConversations.size} conversation(s)?`)) {
+  const bulkDelete = async () => {
+    if (await confirmDialog(`Are you sure you want to delete ${selectedConversations.size} conversation(s)?`, 'Delete')) {
       selectedConversations.forEach(id => onConversationDelete(id));
       setSelectedConversations(new Set());
     }
@@ -500,8 +501,8 @@ export function ConversationManager({
                     <button
                       type="button"
                       aria-label={`Delete ${conversation.title}`}
-                      onClick={() => {
-                        if (confirm('Are you sure you want to delete this conversation?')) {
+                      onClick={async () => {
+                        if (await confirmDialog('Are you sure you want to delete this conversation?', 'Delete')) {
                           onConversationDelete(conversation.id);
                         }
                       }}

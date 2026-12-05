@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { confirmDialog } from '@/lib/dialogs';
 import { API_ORIGIN } from '../../lib/api-origin';
 
 // Harvest view: the frontend surface for /api/harvest (wave 2 API,
@@ -197,7 +198,7 @@ const Harvest: React.FC = () => {
   };
 
   const handleDelete = async (record: HarvestRecord) => {
-    if (!window.confirm(`Delete the harvest for ${record.plant?.name || record.plantId}?`)) return;
+    if (!(await confirmDialog(`Delete the harvest for ${record.plant?.name || record.plantId}?`, 'Delete'))) return;
     try {
       await api(`/api/harvest?id=${encodeURIComponent(record.id)}`, { method: 'DELETE' });
       if (editingId === record.id) {

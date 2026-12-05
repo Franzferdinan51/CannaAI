@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { confirmDialog } from '@/lib/dialogs';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
@@ -254,7 +255,7 @@ const Plants: React.FC = () => {
   };
 
   const handleDeletePlant = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this plant? This action cannot be undone.')) {
+    if (!(await confirmDialog('Are you sure you want to delete this plant? This action cannot be undone.', 'Delete'))) {
       return;
     }
 
@@ -661,7 +662,7 @@ const Plants: React.FC = () => {
                     return saved;
                   }}
                   onStrainDelete={async (strainId) => {
-                    if (!window.confirm('Remove this strain from the library?')) return;
+                    if (!(await confirmDialog('Remove this strain from the library?', 'Delete'))) return;
                     try {
                       await plantsAPI.deleteStrain(strainId);
                       setState(prev => ({

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { confirmDialog } from '@/lib/dialogs';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 
@@ -369,7 +370,7 @@ export const Reports: React.FC<ReportsProps> = ({ className = '' }) => {
 
   // Handle delete report
   const handleDeleteReport = async (reportId: string) => {
-    if (!confirm('Are you sure you want to delete this report?')) return;
+    if (!(await confirmDialog('Are you sure you want to delete this report?', 'Delete'))) return;
     if (pendingAction) return;
     setPendingAction(`delete:${reportId}`);
 

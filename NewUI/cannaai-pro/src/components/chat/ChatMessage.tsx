@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import { confirmDialog } from '@/lib/dialogs';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Bot,
@@ -216,8 +217,8 @@ export function ChatMessage({
     setIsEditing(false);
   };
 
-  const handleDelete = () => {
-    if (confirm('Are you sure you want to delete this message?')) {
+  const handleDelete = async () => {
+    if (await confirmDialog('Are you sure you want to delete this message?', 'Delete')) {
       onDelete?.(message.id);
     }
   };
