@@ -9,6 +9,7 @@ import {
   AIProviderType
 } from './types';
 import { API_ORIGIN } from '../../lib/api-origin';
+import { getLogger } from '../../lib/logger-browser';
 
 // API base URL - adjust as needed for your environment
 const API_BASE_URL = API_ORIGIN;
@@ -34,7 +35,7 @@ class SettingsAPIClient {
     this.api.interceptors.response.use(
       (response) => response,
       (error) => {
-        console.error('Settings API Error:', error);
+        getLogger().error('settings_api_error', { error: error instanceof Error ? error.message : 'unknown' });
         throw this.handleError(error);
       }
     );
@@ -79,7 +80,7 @@ class SettingsAPIClient {
 
       return response.data.settings!;
     } catch (error) {
-      console.error('Failed to fetch settings:', error);
+      getLogger().error('failed_to_fetch_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching settings');
     }
   }
@@ -98,7 +99,7 @@ class SettingsAPIClient {
         throw new Error(response.data.error || 'Failed to switch provider');
       }
     } catch (error) {
-      console.error('Failed to switch provider:', error);
+      getLogger().error('failed_to_switch_provider', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error switching provider');
     }
   }
@@ -118,7 +119,7 @@ class SettingsAPIClient {
         throw new Error(response.data.error || 'Failed to update provider config');
       }
     } catch (error) {
-      console.error('Failed to update provider config:', error);
+      getLogger().error('failed_to_update_provider_config', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error updating provider config');
     }
   }
@@ -136,7 +137,7 @@ class SettingsAPIClient {
 
       return response.data;
     } catch (error) {
-      console.error('Failed to test connection:', error);
+      getLogger().error('failed_to_test_connection', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error testing connection');
     }
   }
@@ -154,7 +155,7 @@ class SettingsAPIClient {
 
       return response.data;
     } catch (error) {
-      console.error('Failed to get provider models:', error);
+      getLogger().error('failed_to_get_provider_models', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error getting provider models');
     }
   }
@@ -173,7 +174,7 @@ class SettingsAPIClient {
         throw new Error(response.data.error || 'Failed to update notification settings');
       }
     } catch (error) {
-      console.error('Failed to update notification settings:', error);
+      getLogger().error('failed_to_update_notification_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error updating notification settings');
     }
   }
@@ -192,7 +193,7 @@ class SettingsAPIClient {
         throw new Error(response.data.error || 'Failed to update unit settings');
       }
     } catch (error) {
-      console.error('Failed to update unit settings:', error);
+      getLogger().error('failed_to_update_unit_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error updating unit settings');
     }
   }
@@ -213,7 +214,7 @@ class SettingsAPIClient {
 
       return response.data;
     } catch (error) {
-      console.error('Failed to get LM Studio models:', error);
+      getLogger().error('failed_to_get_lm_studio_models', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error getting LM Studio models');
     }
   }
@@ -225,7 +226,7 @@ class SettingsAPIClient {
     try {
       await this.updateProviderConfig('lm-studio', config);
     } catch (error) {
-      console.error('Failed to save LM Studio URL:', error);
+      getLogger().error('failed_to_save_lm_studio_url', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error saving LM Studio URL');
     }
   }
@@ -240,7 +241,7 @@ class SettingsAPIClient {
       });
       return response.data;
     } catch (error) {
-      console.error('Failed to get AI providers status:', error);
+      getLogger().error('failed_to_get_ai_providers_status', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error getting AI providers status');
     }
   }
@@ -261,7 +262,7 @@ class SettingsAPIClient {
 
       return response.data;
     } catch (error) {
-      console.error('Failed to test AI provider:', error);
+      getLogger().error('failed_to_test_ai_provider', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error testing AI provider');
     }
   }
@@ -323,7 +324,7 @@ class SettingsAPIClient {
 
       await Promise.all(promises);
     } catch (error) {
-      console.error('Failed to batch update settings:', error);
+      getLogger().error('failed_to_batch_update_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error batch updating settings');
     }
   }
@@ -358,7 +359,7 @@ class SettingsAPIClient {
         });
       }
     } catch (error) {
-      console.error('Failed to export settings:', error);
+      getLogger().error('failed_to_export_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error exporting settings');
     }
   }
@@ -378,7 +379,7 @@ class SettingsAPIClient {
 
       await this.batchUpdateSettings(settings);
     } catch (error) {
-      console.error('Failed to import settings:', error);
+      getLogger().error('failed_to_import_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error importing settings');
     }
   }

@@ -21,6 +21,7 @@ import {
   SearchFacets
 } from './types';
 import { API_ORIGIN } from '../../lib/api-origin';
+import { getLogger } from '../../lib/logger-browser';
 
 const emptySearchFacets = (): SearchFacets => ({
   strains: [], stages: [], healthStatuses: [], locations: [], tags: [],
@@ -67,7 +68,7 @@ class PlantsAPIClient {
     this.api.interceptors.response.use(
       (response) => response,
       (error) => {
-        console.error('Plants API Error:', error);
+        getLogger().error('plants_api_error', { error: error instanceof Error ? error.message : 'unknown' });
         throw this.handleError(error);
       }
     );
@@ -106,7 +107,7 @@ class PlantsAPIClient {
         took: 0
       };
     } catch (error) {
-      console.error('Failed to fetch plants:', error);
+      getLogger().error('failed_to_fetch_plants', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching plants');
     }
   }
@@ -121,7 +122,7 @@ class PlantsAPIClient {
 
       return response.data.data!;
     } catch (error) {
-      console.error('Failed to fetch plant:', error);
+      getLogger().error('failed_to_fetch_plant', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching plant');
     }
   }
@@ -157,7 +158,7 @@ class PlantsAPIClient {
 
       return response.data.data!;
     } catch (error) {
-      console.error('Failed to create plant:', error);
+      getLogger().error('failed_to_create_plant', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error creating plant');
     }
   }
@@ -172,7 +173,7 @@ class PlantsAPIClient {
 
       return response.data.data!;
     } catch (error) {
-      console.error('Failed to update plant:', error);
+      getLogger().error('failed_to_update_plant', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error updating plant');
     }
   }
@@ -185,7 +186,7 @@ class PlantsAPIClient {
         throw new Error(response.data.error || 'Failed to delete plant');
       }
     } catch (error) {
-      console.error('Failed to delete plant:', error);
+      getLogger().error('failed_to_delete_plant', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error deleting plant');
     }
   }
@@ -200,7 +201,7 @@ class PlantsAPIClient {
 
       return response.data.data!;
     } catch (error) {
-      console.error('Failed to archive plant:', error);
+      getLogger().error('failed_to_archive_plant', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error archiving plant');
     }
   }
@@ -215,7 +216,7 @@ class PlantsAPIClient {
 
       return response.data.data!;
     } catch (error) {
-      console.error('Failed to restore plant:', error);
+      getLogger().error('failed_to_restore_plant', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error restoring plant');
     }
   }
@@ -231,7 +232,7 @@ class PlantsAPIClient {
 
       return response.data.data?.inventory || emptyPlantInventory();
     } catch (error) {
-      console.error('Failed to fetch plant inventory:', error);
+      getLogger().error('failed_to_fetch_plant_inventory', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching plant inventory');
     }
   }
@@ -258,7 +259,7 @@ class PlantsAPIClient {
         },
       }));
     } catch (error) {
-      console.error('Failed to fetch grow rooms:', error);
+      getLogger().error('failed_to_fetch_grow_rooms', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching grow rooms');
     }
   }
@@ -277,7 +278,7 @@ class PlantsAPIClient {
       // the Strains tab does not silently render an empty library.
       return response.data.data?.strains || (response.data as any).strains || [];
     } catch (error) {
-      console.error('Failed to fetch strains:', error);
+      getLogger().error('failed_to_fetch_strains', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching strains');
     }
   }
@@ -292,7 +293,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to fetch strain:', error);
+      getLogger().error('failed_to_fetch_strain', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching strain');
     }
   }
@@ -307,7 +308,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to create strain:', error);
+      getLogger().error('failed_to_create_strain', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error creating strain');
     }
   }
@@ -322,7 +323,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to update strain:', error);
+      getLogger().error('failed_to_update_strain', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error updating strain');
     }
   }
@@ -335,7 +336,7 @@ class PlantsAPIClient {
         throw new Error(response.data.error || 'Failed to delete strain');
       }
     } catch (error) {
-      console.error('Failed to delete strain:', error);
+      getLogger().error('failed_to_delete_strain', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error deleting strain');
     }
   }
@@ -366,7 +367,7 @@ class PlantsAPIClient {
 
       return response.data.data!.result;
     } catch (error) {
-      console.error('Failed to analyze plant:', error);
+      getLogger().error('failed_to_analyze_plant', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error analyzing plant');
     }
   }
@@ -381,7 +382,7 @@ class PlantsAPIClient {
 
       return response.data.data || [];
     } catch (error) {
-      console.error('Failed to fetch plant analyses:', error);
+      getLogger().error('failed_to_fetch_plant_analyses', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching plant analyses');
     }
   }
@@ -401,7 +402,7 @@ class PlantsAPIClient {
 
       return response.data.data || [];
     } catch (error) {
-      console.error('Failed to fetch environmental data:', error);
+      getLogger().error('failed_to_fetch_environmental_data', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching environmental data');
     }
   }
@@ -416,7 +417,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to record environmental data:', error);
+      getLogger().error('failed_to_record_environmental_data', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error recording environmental data');
     }
   }
@@ -447,7 +448,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to upload plant image:', error);
+      getLogger().error('failed_to_upload_plant_image', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error uploading plant image');
     }
   }
@@ -460,7 +461,7 @@ class PlantsAPIClient {
         throw new Error(response.data.error || 'Failed to delete plant image');
       }
     } catch (error) {
-      console.error('Failed to delete plant image:', error);
+      getLogger().error('failed_to_delete_plant_image', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error deleting plant image');
     }
   }
@@ -475,7 +476,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to set primary plant image:', error);
+      getLogger().error('failed_to_set_primary_plant_image', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error setting primary plant image');
     }
   }
@@ -493,7 +494,7 @@ class PlantsAPIClient {
       const payload = response.data.data;
       return Array.isArray(payload) ? payload : payload?.tasks || [];
     } catch (error) {
-      console.error('Failed to fetch plant tasks:', error);
+      getLogger().error('failed_to_fetch_plant_tasks', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching plant tasks');
     }
   }
@@ -508,7 +509,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to create plant task:', error);
+      getLogger().error('failed_to_create_plant_task', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error creating plant task');
     }
   }
@@ -523,7 +524,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to update plant task:', error);
+      getLogger().error('failed_to_update_plant_task', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error updating plant task');
     }
   }
@@ -538,7 +539,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to complete plant task:', error);
+      getLogger().error('failed_to_complete_plant_task', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error completing plant task');
     }
   }
@@ -550,7 +551,7 @@ class PlantsAPIClient {
         throw new Error(response.data.error || 'Failed to delete plant task');
       }
     } catch (error) {
-      console.error('Failed to delete plant task:', error);
+      getLogger().error('failed_to_delete_plant_task', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error deleting plant task');
     }
   }
@@ -567,7 +568,7 @@ class PlantsAPIClient {
 
       return response.data.data || [];
     } catch (error) {
-      console.error('Failed to fetch plant actions:', error);
+      getLogger().error('failed_to_fetch_plant_actions', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching plant actions');
     }
   }
@@ -582,7 +583,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to record plant action:', error);
+      getLogger().error('failed_to_record_plant_action', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error recording plant action');
     }
   }
@@ -601,7 +602,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to batch update plants:', error);
+      getLogger().error('failed_to_batch_update_plants', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error batch updating plants');
     }
   }
@@ -616,7 +617,7 @@ class PlantsAPIClient {
         throw new Error(response.data.error || 'Failed to batch delete plants');
       }
     } catch (error) {
-      console.error('Failed to batch delete plants:', error);
+      getLogger().error('failed_to_batch_delete_plants', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error batch deleting plants');
     }
   }
@@ -633,7 +634,7 @@ class PlantsAPIClient {
 
       return response.data;
     } catch (error) {
-      console.error('Failed to export plants:', error);
+      getLogger().error('failed_to_export_plants', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error exporting plants');
     }
   }
@@ -655,7 +656,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to import plants:', error);
+      getLogger().error('failed_to_import_plants', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error importing plants');
     }
   }
@@ -671,7 +672,7 @@ class PlantsAPIClient {
 
       return response.data.data;
     } catch (error) {
-      console.error('Failed to fetch plant statistics:', error);
+      getLogger().error('failed_to_fetch_plant_statistics', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching plant statistics');
     }
   }

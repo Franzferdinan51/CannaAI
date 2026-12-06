@@ -13,6 +13,7 @@ import {
   ReportsApiResponse
 } from './types';
 import { API_ORIGIN } from '../../lib/api-origin';
+import { getLogger } from '../../lib/logger-browser';
 
 // API Configuration
 const API_BASE_URL = `${API_ORIGIN}/api`;
@@ -52,7 +53,7 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    console.error('API Error:', error);
+    getLogger().error('api_error', { error: error instanceof Error ? error.message : 'unknown' });
     return Promise.reject(error);
   }
 );
@@ -72,7 +73,7 @@ export const reportsApi = {
       const response = await api.get('/reports', { params });
       return { reports: (response.data.reports || []).map(normalizeReport), total: response.data.total || 0 };
     } catch (error) {
-      console.error('Failed to fetch reports:', error);
+      getLogger().error('failed_to_fetch_reports', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Failed to fetch reports');
     }
   },
@@ -83,7 +84,7 @@ export const reportsApi = {
       const response = await api.get(`/reports/${id}`);
       return normalizeReport(response.data);
     } catch (error) {
-      console.error('Failed to fetch report:', error);
+      getLogger().error('failed_to_fetch_report', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -94,7 +95,7 @@ export const reportsApi = {
       const response = await api.post('/reports', report);
       return normalizeReport(response.data);
     } catch (error) {
-      console.error('Failed to create report:', error);
+      getLogger().error('failed_to_create_report', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -105,7 +106,7 @@ export const reportsApi = {
       const response = await api.put(`/reports/${id}`, updates);
       return normalizeReport(response.data);
     } catch (error) {
-      console.error('Failed to update report:', error);
+      getLogger().error('failed_to_update_report', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -116,7 +117,7 @@ export const reportsApi = {
       await api.delete(`/reports/${id}`);
       return true;
     } catch (error) {
-      console.error('Failed to delete report:', error);
+      getLogger().error('failed_to_delete_report', { error: error instanceof Error ? error.message : 'unknown' });
       return false;
     }
   },
@@ -127,7 +128,7 @@ export const reportsApi = {
       const response = await api.post(`/reports/${id}/generate`, { parameters });
       return normalizeReport(response.data);
     } catch (error) {
-      console.error('Failed to generate report:', error);
+      getLogger().error('failed_to_generate_report', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -144,7 +145,7 @@ export const reportsApi = {
       const url = window.URL.createObjectURL(blob);
       return url;
     } catch (error) {
-      console.error('Failed to export report:', error);
+      getLogger().error('failed_to_export_report', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -155,7 +156,7 @@ export const reportsApi = {
       await api.post(`/reports/${id}/schedule`, schedule);
       return true;
     } catch (error) {
-      console.error('Failed to schedule report:', error);
+      getLogger().error('failed_to_schedule_report', { error: error instanceof Error ? error.message : 'unknown' });
       return false;
     }
   },
@@ -166,7 +167,7 @@ export const reportsApi = {
       const response = await api.post(`/reports/${id}/duplicate`, { name });
       return normalizeReport(response.data);
     } catch (error) {
-      console.error('Failed to duplicate report:', error);
+      getLogger().error('failed_to_duplicate_report', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -184,7 +185,7 @@ export const templatesApi = {
       const response = await api.get('/reports/templates', { params });
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch templates:', error);
+      getLogger().error('failed_to_fetch_templates', { error: error instanceof Error ? error.message : 'unknown' });
       return [];
     }
   },
@@ -195,7 +196,7 @@ export const templatesApi = {
       const response = await api.get(`/reports/templates/${id}`);
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch template:', error);
+      getLogger().error('failed_to_fetch_template', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -206,7 +207,7 @@ export const templatesApi = {
       const response = await api.post(`/reports/templates/from-report/${reportId}`, template);
       return response.data;
     } catch (error) {
-      console.error('Failed to create template:', error);
+      getLogger().error('failed_to_create_template', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -217,7 +218,7 @@ export const templatesApi = {
       const response = await api.put(`/reports/templates/${id}`, updates);
       return response.data;
     } catch (error) {
-      console.error('Failed to update template:', error);
+      getLogger().error('failed_to_update_template', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -228,7 +229,7 @@ export const templatesApi = {
       await api.delete(`/reports/templates/${id}`);
       return true;
     } catch (error) {
-      console.error('Failed to delete template:', error);
+      getLogger().error('failed_to_delete_template', { error: error instanceof Error ? error.message : 'unknown' });
       return false;
     }
   },
@@ -271,7 +272,7 @@ async function fetchFinancial(
     }
     return response.data;
   } catch (error) {
-    console.error('Failed to fetch financial analytics:', error);
+    getLogger().error('failed_to_fetch_financial_analytics', { error: error instanceof Error ? error.message : 'unknown' });
     return null;
   }
 }
@@ -287,7 +288,7 @@ export const analyticsApi = {
       const response = await api.get('/analytics/overview', { params, ...analyticsRequestConfig });
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch overview analytics:', error);
+      getLogger().error('failed_to_fetch_overview_analytics', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -304,7 +305,7 @@ export const analyticsApi = {
       const response = await api.get('/analytics/plants/growth', { params, ...analyticsRequestConfig });
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch plant growth analytics:', error);
+      getLogger().error('failed_to_fetch_plant_growth_analytics', { error: error instanceof Error ? error.message : 'unknown' });
       return [];
     }
   },
@@ -319,7 +320,7 @@ export const analyticsApi = {
       const response = await api.get('/analytics/environmental', { params, ...analyticsRequestConfig });
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch environmental analytics:', error);
+      getLogger().error('failed_to_fetch_environmental_analytics', { error: error instanceof Error ? error.message : 'unknown' });
       return [];
     }
   },
@@ -353,7 +354,7 @@ export const analyticsApi = {
       if ((response.data as any)?.available === false) return null;
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch yield analytics:', error);
+      getLogger().error('failed_to_fetch_yield_analytics', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -364,7 +365,7 @@ export const analyticsApi = {
       const response = await api.get('/analytics/realtime', analyticsRequestConfig);
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch real-time metrics:', error);
+      getLogger().error('failed_to_fetch_real_time_metrics', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -379,7 +380,7 @@ export const analyticsApi = {
       const response = await api.get('/analytics/insights', { params, ...analyticsRequestConfig });
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch insights:', error);
+      getLogger().error('failed_to_fetch_insights', { error: error instanceof Error ? error.message : 'unknown' });
       return [];
     }
   },
@@ -394,7 +395,7 @@ export const analyticsApi = {
       const response = await api.get('/analytics/predictions', { params, ...analyticsRequestConfig });
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch predictions:', error);
+      getLogger().error('failed_to_fetch_predictions', { error: error instanceof Error ? error.message : 'unknown' });
       return [];
     }
   },
@@ -436,7 +437,7 @@ export const exportApi = {
       }
       throw new Error('Export job did not complete within 10 seconds.');
     } catch (error) {
-      console.error('Failed to export data:', error);
+      getLogger().error('failed_to_export_data', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
@@ -447,7 +448,7 @@ export const exportApi = {
       const response = await api.get('/export/history');
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch export history:', error);
+      getLogger().error('failed_to_fetch_export_history', { error: error instanceof Error ? error.message : 'unknown' });
       return [];
     }
   },
@@ -463,7 +464,7 @@ export const exportApi = {
       const url = window.URL.createObjectURL(blob);
       return url;
     } catch (error) {
-      console.error('Failed to download export:', error);
+      getLogger().error('failed_to_download_export', { error: error instanceof Error ? error.message : 'unknown' });
       return null;
     }
   },
