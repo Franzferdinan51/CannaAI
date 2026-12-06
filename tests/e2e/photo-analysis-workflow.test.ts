@@ -1,420 +1,217 @@
+import { test, expect, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+
 /**
- * E2E Tests for Complete Photo Analysis Workflow
+ * Deeper coverage of the Plant Health Scanner (/scanner in the NewUI):
+ * form behaviour, validation, provider error states, and re-analysis.
+ * AI responses are mocked with page.route; the UI under test is real.
  */
 
-import { test, expect } from '@playwright/test';
+const imageBuffer = () =>
+  fs.readFileSync(path.join(process.cwd(), 'tests/fixtures/plant-sample.png'));
 
-test.describe('Photo Analysis Workflow E2E', () => {
+const tinyImageBuffer = () =>
+  Buffer.from(
+    fs.readFileSync(
+      path.join(process.cwd(), 'tests/fixtures/report-quality-sample.png.base64'),
+      'utf8',
+    ).trim(),
+    'base64',
+  );
+
+const strainsResponse = {
+  strains: [
+    {
+      id: 'strain-granddaddy-purple',
+      name: 'Granddaddy Purple',
+      type: 'Indica',
+      lineage: 'Purple Urkle x Big Bud',
+    },
+  ],
+};
+
+const analysisResponse = {
+  success: true,
+  analysis: {
+    diagnosis: 'Healthy Plant',
+    confidence: 95,
+    healthScore: 95,
+    severity: 'mild',
+    urgency: 'low',
+    symptomsMatched: [],
+    causes: [],
+    treatment: [],
+    identifiedIssues: [],
+    recommendations: {
+      immediate: ['Continue the current regimen'],
+      shortTerm: [],
+      longTerm: [],
+    },
+  },
+  imageInfo: { format: 'PNG', dimensions: '220x220' },
+};
+
+async function openScanner(page: Page) {
+  await page.route('**/api/strains', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(strainsResponse),
+    });
+  });
+  await page.goto('/scanner');
+  await expect(page.getByRole('heading', { name: 'Plant Health Scanner' })).toBeVisible();
+}
+
+async function uploadPhoto(page: Page) {
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'plant.png',
+    mimeType: 'image/png',
+    buffer: imageBuffer(),
+  });
+  await expect(page.getByAltText('Captured plant')).toBeVisible();
+}
+
+test.describe('Photo analysis workflow (scanner)', () => {
   test.beforeEach(async ({ page }) => {
-    // Mock AI provider
-    await page.route('**/api/analyze', async route => {
+    await openScanner(page);
+  });
+
+  test('keeps Analyze disabled until a strain and symptoms or an image are provided', async ({ page }) => {
+    const analyzeButton = page.getByRole('button', { name: 'Analyze plant' });
+    await expect(analyzeButton).toBeDisabled();
+
+    await page.getByRole('option', { name: /Granddaddy Purple/ }).click();
+    await expect(analyzeButton).toBeDisabled();
+
+    await page
+      .getByPlaceholder('Describe what you observe: yellowing leaves, spots, curling, etc.')
+      .fill('Healthy green leaves');
+    await expect(analyzeButton).toBeEnabled();
+  });
+
+  test('sends the completed form to the analyze endpoint and supports re-analysis', async ({ page }) => {
+    const payloads: any[] = [];
+    await page.route('**/api/analyze', async (route) => {
+      payloads.push(route.request().postDataJSON());
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          success: true,
-          analysis: {
-            diagnosis: 'Healthy Plant',
-            confidence: 95,
-            severity: 'none',
-            symptomsMatched: ['Vigorous growth'],
-            causes: ['Optimal growing conditions'],
-            treatment: ['Continue current regimen'],
-            healthScore: 95,
-            imageAnalysis: {
-              hasImage: true,
-              visualFindings: ['Green healthy leaves']
-            }
-          },
-          timestamp: new Date().toISOString()
-        })
+        body: JSON.stringify(analysisResponse),
       });
     });
 
-    // Navigate to the application
-    await page.goto('/');
-    await expect(page).toHaveTitle(/CultivAI Pro/);
+    await uploadPhoto(page);
+    await page.getByRole('option', { name: /Granddaddy Purple/ }).click();
+    await page
+      .getByPlaceholder('Describe what you observe: yellowing leaves, spots, curling, etc.')
+      .fill('Yellowing lower leaves');
+    await page.getByPlaceholder('6.2').fill('6.2');
+    await page.getByPlaceholder('75').fill('75');
+    await page.getByPlaceholder('50').fill('55');
+    await page
+      .locator('div:has(> label:text-is("Growth Stage")) > select')
+      .selectOption('flowering');
+
+    await page.getByRole('button', { name: 'Show advanced scanner settings' }).click();
+    await page
+      .locator('div:has(> label:text-is("Growing Medium")) > select')
+      .selectOption('coco');
+
+    await page.getByRole('button', { name: 'Analyze plant' }).click();
+    await expect(page.getByText('Healthy Plant', { exact: true })).toBeVisible();
+
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0].strain).toBe('Granddaddy Purple');
+    expect(payloads[0].leafSymptoms).toBe('Yellowing lower leaves');
+    expect(payloads[0].phLevel).toBe('6.2');
+    expect(payloads[0].temperature).toBe('75');
+    expect(payloads[0].humidity).toBe('55');
+    expect(payloads[0].growthStage).toBe('flowering');
+    expect(payloads[0].medium).toBe('coco');
+    expect(typeof payloads[0].plantImage).toBe('string');
+
+    await page.getByRole('button', { name: 'Re-analyze selected plant image' }).click();
+    await expect.poll(() => payloads.length).toBe(2);
+    await expect(page.getByText('Healthy Plant', { exact: true })).toBeVisible();
   });
 
-  test('should complete full photo analysis workflow', async ({ page }) => {
-    // Step 1: Navigate to analysis page
-    await page.click('[data-testid="analyze-tab"]');
-    await expect(page.locator('[data-testid="analysis-form"]')).toBeVisible();
-
-    // Step 2: Fill in plant details
-    await page.fill('[name="strain"]', 'Granddaddy Purple');
-    await page.fill('[name="leafSymptoms"]', 'Healthy green leaves, vigorous growth');
-    await page.fill('[name="phLevel"]', '6.2');
-    await page.fill('[name="temperature"]', '75');
-    await page.fill('[name="humidity"]', '55');
-    await page.selectOption('[name="growthStage"]', 'flowering');
-    await page.selectOption('[name="urgency"]', 'low');
-
-    // Step 3: Upload image
-    const imagePath = 'tests/fixtures/sample-plant.jpg';
-    await page.setInputFiles('input[type="file"][name="plantImage"]', imagePath);
-
-    // Wait for image preview
-    await expect(page.locator('[data-testid="image-preview"]')).toBeVisible();
-
-    // Step 4: Submit analysis
-    await page.click('[data-testid="submit-analysis"]');
-
-    // Step 5: Wait for analysis to complete
-    await expect(page.locator('[data-testid="loading-spinner"]')).toBeVisible();
-    await expect(page.locator('[data-testid="analysis-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Step 6: Verify results
-    await expect(page.locator('[data-testid="diagnosis-title"]')).toContainText('Healthy Plant');
-    await expect(page.locator('[data-testid="confidence-score"]')).toContainText('95');
-
-    // Verify image analysis results
-    await expect(page.locator('[data-testid="visual-findings"]')).toContainText('Green healthy leaves');
-
-    // Step 7: Save analysis
-    await page.click('[data-testid="save-analysis"]');
-    await expect(page.locator('[data-testid="success-message"]')).toContainText('Analysis saved');
-
-    // Step 8: View analysis history
-    await page.click('[data-testid="history-tab"]');
-    await expect(page.locator('[data-testid="history-item"]')).toHaveCount(1);
-    await expect(page.locator('[data-testid="history-item"]').first()).toContainText('Granddaddy Purple');
-  });
-
-  test('should handle invalid input gracefully', async ({ page }) => {
-    // Navigate to analysis page
-    await page.click('[data-testid="analyze-tab"]');
-
-    // Try to submit without required fields
-    await page.click('[data-testid="submit-analysis"]');
-
-    // Should show validation errors
-    await expect(page.locator('[data-testid="error-strain"]')).toContainText('required');
-    await expect(page.locator('[data-testid="error-symptoms"]')).toContainText('required');
-
-    // Fill in only strain but not symptoms
-    await page.fill('[name="strain"]', 'Test Strain');
-
-    await page.click('[data-testid="submit-analysis"]');
-    await expect(page.locator('[data-testid="error-symptoms"]')).toContainText('required');
-  });
-
-  test('should handle image upload errors', async ({ page }) => {
-    // Mock image processing error
-    await page.route('**/api/analyze', async route => {
-      await route.fulfill({
-        status: 400,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          success: false,
-          error: {
-            message: 'Invalid image format. Only JPEG, PNG, and HEIC are supported.'
-          }
-        })
-      });
+  test('rejects non-image and undersized uploads with validation messages', async ({ page }) => {
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('not an image'),
     });
+    await expect(page.getByText('File must be an image')).toBeVisible();
+    await expect(page.getByAltText('Captured plant')).toHaveCount(0);
 
-    await page.click('[data-testid="analyze-tab"]');
-
-    // Try to upload an invalid image
-    const invalidImagePath = 'tests/fixtures/invalid-file.txt';
-    await page.setInputFiles('input[type="file"][name="plantImage"]', invalidImagePath);
-
-    // Submit analysis
-    await page.click('[data-testid="submit-analysis"]');
-
-    // Should show error
-    await expect(page.locator('[data-testid="error-message"]')).toContainText('Invalid image format');
-  });
-
-  test('should display rate limiting message when exceeded', async ({ page }) => {
-    // Mock rate limit response
-    let requestCount = 0;
-    await page.route('**/api/analyze', async route => {
-      requestCount++;
-      if (requestCount > 20) {
-        await route.fulfill({
-          status: 429,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            success: false,
-            error: 'Rate limit exceeded. Please try again later.',
-            resetTime: Date.now() + 900000
-          })
-        });
-      } else {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            success: true,
-            analysis: {
-              diagnosis: 'Test',
-              confidence: 90
-            }
-          })
-        });
-      }
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'tiny.png',
+      mimeType: 'image/png',
+      buffer: tinyImageBuffer(),
     });
-
-    await page.click('[data-testid="analyze-tab"]');
-
-    // Submit multiple requests to trigger rate limit
-    for (let i = 0; i < 22; i++) {
-      await page.fill('[name="strain"]', `Test Strain ${i}`);
-      await page.fill('[name="leafSymptoms"]', 'Test symptoms');
-      await page.click('[data-testid="submit-analysis"]');
-      await page.waitForTimeout(100);
-    }
-
-    // Should show rate limit message
-    await expect(page.locator('[data-testid="rate-limit-message"]')).toBeVisible();
-    await expect(page.locator('[data-testid="rate-limit-message"]')).toContainText('Rate limit exceeded');
+    await expect(page.getByText('Image too small. Please use a larger image')).toBeVisible();
+    await expect(page.getByAltText('Captured plant')).toHaveCount(0);
   });
 
-  test('should allow editing analysis results', async ({ page }) => {
-    await page.click('[data-testid="analyze-tab"]');
-    await page.fill('[name="strain"]', 'Blue Dream');
-    await page.fill('[name="leafSymptoms"]', 'Some yellowing on lower leaves');
-
-    const imagePath = 'tests/fixtures/sample-plant.jpg';
-    await page.setInputFiles('input[type="file"][name="plantImage"]', imagePath);
-
-    await page.click('[data-testid="submit-analysis"]');
-    await expect(page.locator('[data-testid="analysis-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Edit the analysis notes
-    await page.click('[data-testid="edit-analysis"]');
-    await page.fill('[data-testid="analysis-notes"]', 'Follow-up analysis needed in 3 days');
-    await page.click('[data-testid="save-edits"]');
-
-    await expect(page.locator('[data-testid="success-message"]')).toContainText('Analysis updated');
+  test('removes a selected image and restores the upload choices', async ({ page }) => {
+    await uploadPhoto(page);
+    await page.getByRole('button', { name: 'Remove selected plant image' }).click();
+    await expect(page.getByAltText('Captured plant')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Upload plant image' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open camera' })).toBeVisible();
   });
 
-  test('should export analysis results', async ({ page }) => {
-    await page.click('[data-testid="analyze-tab"]');
-    await page.fill('[name="strain"]', 'Test Strain');
-    await page.fill('[name="leafSymptoms"]', 'Test symptoms');
-
-    const imagePath = 'tests/fixtures/sample-plant.jpg';
-    await page.setInputFiles('input[type="file"][name="plantImage"]', imagePath);
-
-    await page.click('[data-testid="submit-analysis"]');
-    await expect(page.locator('[data-testid="analysis-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Export as PDF
-    const downloadPromise = page.waitForEvent('download');
-    await page.click('[data-testid="export-pdf"]');
-    const download = await downloadPromise;
-
-    expect(download.suggestedFilename()).toMatch(/\.pdf$/);
-  });
-
-  test('should share analysis via link', async ({ page }) => {
-    await page.click('[data-testid="analyze-tab"]');
-    await page.fill('[name="strain"]', 'Shareable Strain');
-    await page.fill('[name="leafSymptoms"]', 'Test symptoms');
-
-    const imagePath = 'tests/fixtures/sample-plant.jpg';
-    await page.setInputFiles('input[type="file"][name="plantImage"]', imagePath);
-
-    await page.click('[data-testid="submit-analysis"]');
-    await expect(page.locator('[data-testid="analysis-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Share analysis
-    await page.click('[data-testid="share-analysis"]');
-
-    // Check for share modal
-    await expect(page.locator('[data-testid="share-modal"]')).toBeVisible();
-
-    // Copy share link
-    await page.click('[data-testid="copy-share-link"]');
-    await expect(page.locator('[data-testid="copy-success"]')).toContainText('Copied');
-  });
-
-  test('should show loading states during analysis', async ({ page }) => {
-    // Mock slow response
-    await page.route('**/api/analyze', async route => {
-      await new Promise(resolve => setTimeout(resolve, 5000));
+  test('shows the error state when the provider reports failure', async ({ page }) => {
+    await page.route('**/api/analyze', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          success: true,
-          analysis: {
-            diagnosis: 'Test',
-            confidence: 90
-          }
-        })
+        body: JSON.stringify({ success: false, error: 'Local vision provider timed out' }),
       });
     });
 
-    await page.click('[data-testid="analyze-tab"]');
-    await page.fill('[name="strain"]', 'Test Strain');
-    await page.fill('[name="leafSymptoms"]', 'Test symptoms');
+    await uploadPhoto(page);
+    await page.getByRole('option', { name: /Granddaddy Purple/ }).click();
+    await page.getByRole('button', { name: 'Analyze plant' }).click();
 
-    const imagePath = 'tests/fixtures/sample-plant.jpg';
-    await page.setInputFiles('input[type="file"][name="plantImage"]', imagePath);
-
-    await page.click('[data-testid="submit-analysis"]');
-
-    // Show loading spinner immediately
-    await expect(page.locator('[data-testid="loading-spinner"]')).toBeVisible();
-
-    // Show progress indicator
-    await expect(page.locator('[data-testid="analysis-progress"]')).toContainText('Processing image');
+    await expect(page.getByText('Analysis unavailable')).toBeVisible();
+    await expect(page.getByText('Local vision provider timed out').first()).toBeVisible();
+    await expect(page.getByText('Error', { exact: true }).first()).toBeVisible();
   });
 
-  test('should display comprehensive analysis details', async ({ page }) => {
-    await page.click('[data-testid="analyze-tab"]');
-    await page.fill('[name="strain"]', 'Comprehensive Test');
-    await page.fill('[name="leafSymptoms"]', 'Yellowing, spots, wilting');
-
-    const imagePath = 'tests/fixtures/sample-plant.jpg';
-    await page.setInputFiles('input[type="file"][name="plantImage"]', imagePath);
-
-    await page.click('[data-testid="submit-analysis"]');
-    await expect(page.locator('[data-testid="analysis-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Verify all analysis sections are displayed
-    await expect(page.locator('[data-testid="section-diagnosis"]')).toBeVisible();
-    await expect(page.locator('[data-testid="section-symptoms"]')).toBeVisible();
-    await expect(page.locator('[data-testid="section-treatment"]')).toBeVisible();
-    await expect(page.locator('[data-testid="section-recommendations"]')).toBeVisible();
-    await expect(page.locator('[data-testid="section-preventative"]')).toBeVisible();
-
-    // Check health score display
-    await expect(page.locator('[data-testid="health-score"]')).toBeVisible();
-
-    // Check confidence score display
-    await expect(page.locator('[data-testid="confidence-score"]')).toBeVisible();
-  });
-
-  test('should work on mobile devices', async ({ page }) => {
-    // Set mobile viewport
-    await page.setViewportSize({ width: 375, height: 667 });
-
-    await page.click('[data-testid="analyze-tab"]');
-
-    // Verify mobile-friendly UI
-    await expect(page.locator('[data-testid="analysis-form"]')).toBeVisible();
-
-    // Test form inputs on mobile
-    await page.fill('[name="strain"]', 'Mobile Test');
-    await page.fill('[name="leafSymptoms"]', 'Mobile symptoms test');
-    await page.fill('[name="phLevel"]', '6.0');
-
-    // Verify keyboard doesn't obscure inputs
-    await page.click('[name="temperature"]');
-    await expect(page.locator('[name="temperature"]')).toBeFocused();
-
-    // Test file upload on mobile (should open camera)
-    // This would require actual device testing, but we can check the UI
-    await expect(page.locator('input[type="file"]')).toBeVisible();
-  });
-});
-
-test.describe('Photo Analysis Workflow - Error Handling', () => {
-  test('should handle AI provider unavailable', async ({ page }) => {
-    // Mock AI provider unavailable
-    await page.route('**/api/analyze', async route => {
+  test('shows the error state when the analyze request fails over HTTP', async ({ page }) => {
+    await page.route('**/api/analyze', async (route) => {
       await route.fulfill({
-        status: 503,
+        status: 500,
         contentType: 'application/json',
-        body: JSON.stringify({
-          success: false,
-          error: {
-            type: 'ai_provider_unavailable',
-            message: 'AI Provider Required',
-            userMessage: 'An AI provider is required for plant analysis.'
-          },
-          setupGuide: {
-            title: 'Configure AI Provider',
-            steps: [
-              'Go to Settings → AI Configuration',
-              'Configure OpenRouter API key',
-              'Test connection'
-            ]
-          }
-        })
+        body: JSON.stringify({ success: false, error: 'Internal error' }),
       });
     });
 
-    await page.goto('/');
-    await page.click('[data-testid="analyze-tab"]');
-    await page.fill('[name="strain"]', 'Test Strain');
-    await page.fill('[name="leafSymptoms"]', 'Test symptoms');
-    await page.click('[data-testid="submit-analysis"]');
+    await uploadPhoto(page);
+    await page.getByRole('option', { name: /Granddaddy Purple/ }).click();
+    await page.getByRole('button', { name: 'Analyze plant' }).click();
 
-    // Should show setup guide
-    await expect(page.locator('[data-testid="setup-guide-modal"]')).toBeVisible();
-    await expect(page.locator('[data-testid="setup-guide-title"]')).toContainText('Configure AI Provider');
-
-    // Should have link to settings
-    await expect(page.locator('[data-testid="go-to-settings"]')).toBeVisible();
+    await expect(page.getByText('Analysis unavailable')).toBeVisible();
+    await expect(page.getByText('Error', { exact: true }).first()).toBeVisible();
   });
 
-  test('should handle network timeout', async ({ page }) => {
-    // Mock timeout
-    await page.route('**/api/analyze', async route => {
-      await new Promise(resolve => setTimeout(resolve, 120000));
-    });
+  test('reset clears the form and the selected image', async ({ page }) => {
+    await uploadPhoto(page);
+    await page.getByRole('option', { name: /Granddaddy Purple/ }).click();
+    await page
+      .getByPlaceholder('Describe what you observe: yellowing leaves, spots, curling, etc.')
+      .fill('Some symptoms');
 
-    await page.goto('/');
-    await page.click('[data-testid="analyze-tab"]');
-    await page.fill('[name="strain"]', 'Test Strain');
-    await page.fill('[name="leafSymptoms"]', 'Test symptoms');
-    await page.click('[data-testid="submit-analysis"]');
+    await page.getByRole('button', { name: 'Reset plant analysis form' }).click();
 
-    // Wait for timeout
-    await page.waitForTimeout(3000);
-
-    // Should show timeout message
-    await expect(page.locator('[data-testid="timeout-message"]')).toContainText('timeout');
-  });
-
-  test('should show retry option on failure', async ({ page }) => {
-    let attempt = 0;
-    await page.route('**/api/analyze', async route => {
-      attempt++;
-      if (attempt === 1) {
-        await route.fulfill({
-          status: 500,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            success: false,
-            error: 'Internal server error'
-          })
-        });
-      } else {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            success: true,
-            analysis: {
-              diagnosis: 'Success on retry',
-              confidence: 90
-            }
-          })
-        });
-      }
-    });
-
-    await page.goto('/');
-    await page.click('[data-testid="analyze-tab"]');
-    await page.fill('[name="strain"]', 'Test Strain');
-    await page.fill('[name="leafSymptoms"]', 'Test symptoms');
-    await page.click('[data-testid="submit-analysis"]');
-
-    // Should show error
-    await expect(page.locator('[data-testid="error-message"]')).toBeVisible();
-
-    // Should show retry button
-    await expect(page.locator('[data-testid="retry-analysis"]')).toBeVisible();
-
-    // Retry
-    await page.click('[data-testid="retry-analysis"]');
-    await expect(page.locator('[data-testid="analysis-results"]')).toBeVisible({ timeout: 30000 });
+    await expect(page.getByAltText('Captured plant')).toHaveCount(0);
+    await expect(
+      page.getByPlaceholder('Describe what you observe: yellowing leaves, spots, curling, etc.'),
+    ).toHaveValue('');
+    await expect(page.getByRole('button', { name: 'Analyze plant' })).toBeDisabled();
   });
 });

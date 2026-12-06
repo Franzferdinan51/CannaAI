@@ -60,6 +60,10 @@ export default function LiveCamera({
 
   
   const [isStreaming, setIsStreaming] = useState(false);
+  // The preview <video> must mount while the stream is still binding:
+  // bindStreamToVideo polls for videoRef, which only exists once the
+  // preview card renders, and the card used to require isStreaming.
+  const [isStarting, setIsStarting] = useState(false);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string>('');
   const [error, setError] = useState<string>('');
@@ -169,6 +173,7 @@ export default function LiveCamera({
 
     try {
       setError('');
+      setIsStarting(true);
 
       // Strategy 1: Try with exact device constraints
       const videoConstraints: MediaTrackConstraints = {
@@ -326,6 +331,7 @@ export default function LiveCamera({
 
       try {
         await bindStreamToVideo(stream, 3);
+        setIsStarting(false);
         console.log('Video stream binding completed successfully');
       } catch (videoError) {
         console.error('Failed to bind stream to video element after all attempts:', videoError);
@@ -352,6 +358,7 @@ export default function LiveCamera({
 
       setError(userMessage);
       setIsStreaming(false);
+      setIsStarting(false);
 
       // Clean up any partial stream
       if (streamRef.current) {
@@ -838,7 +845,7 @@ export default function LiveCamera({
 
   
       {/* Video Preview */}
-      {isStreaming && (
+      {(isStreaming || isStarting) && (
         <Card className="bg-slate-800/50 border-slate-600">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm text-slate-300">Live Preview</CardTitle>

@@ -16,6 +16,7 @@ import {
 import {
   Tooltip,
   TooltipContent,
+  TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
@@ -242,6 +243,7 @@ export function BatchPhotoAnalysis({ onAnalysisComplete }: BatchPhotoAnalysisPro
 
                     {/* Remove Button */}
                     {!isAnalyzing && (
+                      <TooltipProvider>
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Button
@@ -258,6 +260,7 @@ export function BatchPhotoAnalysis({ onAnalysisComplete }: BatchPhotoAnalysisPro
                           <p>Remove image</p>
                         </TooltipContent>
                       </Tooltip>
+                      </TooltipProvider>
                     )}
 
                     {/* Health Score Badge */}

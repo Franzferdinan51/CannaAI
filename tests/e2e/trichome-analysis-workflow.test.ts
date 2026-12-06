@@ -1,458 +1,158 @@
+import { test, expect, type Page } from '@playwright/test';
+
+// The camera flows run against Chromium's fake media device so they work
+// headlessly; the camera tests additionally skip non-Chromium engines.
+// (Launch args live at file level because Playwright requires it; the
+// camera permission is scoped to the camera describe because Firefox does
+// not support granting a 'camera' permission.)
+test.use({
+  launchOptions: {
+    args: [
+      '--use-fake-device-for-media-stream',
+      '--use-fake-ui-for-media-stream',
+    ],
+  },
+});
+
 /**
- * E2E Tests for Trichome Analysis Workflow
+ * Live Plant Vision (/live-vision in the NewUI). The page drives a real
+ * camera stream through LiveCamera; in Chromium the stream comes from the
+ * fake media device, and the /api/live-vision + /api/trichome-analysis
+ * responses are mocked with page.route.
+ *
+ * Note: LiveVision stores the trichome result in state but does not render
+ * it, so the trichome test asserts the observable behaviour — the analysis
+ * request fires with the trichome payload and the page reports Connected
+ * with no error — rather than inventing UI that does not exist.
  */
 
-import { test, expect } from '@playwright/test';
-
-test.describe('Trichome Analysis Workflow E2E', () => {
-  test.beforeEach(async ({ page }) => {
-    // Mock AI provider for trichome analysis
-    await page.route('**/api/trichome-analysis', async route => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          success: true,
-          analysis: {
-            trichomeAnalysis: {
-              overallMaturity: {
-                stage: 'cloudy',
-                percentage: 75,
-                confidence: 0.91,
-                recommendation: 'Optimal harvest window approaching'
-              },
-              trichomeDistribution: {
-                clear: 15,
-                cloudy: 70,
-                amber: 15,
-                density: 'heavy'
-              },
-              harvestReadiness: {
-                ready: true,
-                recommendation: 'Harvest within 2-3 days',
-                estimatedHarvestTime: '0-3 days',
-                peakDays: 2
-              },
-              metrics: {
-                trichomeDensity: 185,
-                averageTrichomeLength: 185,
-                pistilHealth: 92
-              }
-            },
-            technicalAnalysis: {
-              imageQuality: 'excellent',
-              magnificationLevel: 'High (400x+)',
-              focusQuality: 'sharp',
-              lightingCondition: 'optimal'
-            },
-            recommendations: [
-              'Optimal trichome development achieved',
-              'Harvest window is now - 0-3 days remaining',
-              'Trichome density is excellent'
-            ]
-          },
-          captureInfo: {
-            device: {
-              deviceType: 'USB Microscope',
-              magnification: 400
-            },
-            analysisTime: Date.now(),
-            processingMethod: 'AI-enhanced trichome analysis'
-          },
-          timestamp: new Date().toISOString()
-        })
-      });
-    });
-
-    await page.goto('/trichome-analysis');
-  });
-
-  test('should complete full trichome analysis workflow', async ({ page }) => {
-    // Step 1: Verify trichome analysis page loaded
-    await expect(page).toHaveTitle(/Trichome Analysis/);
-    await expect(page.locator('[data-testid="trichome-analysis-page"]')).toBeVisible();
-
-    // Step 2: Select device type
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    // Step 3: Configure device settings
-    await page.selectOption('[name="magnification"]', '400');
-    await page.fill('[name="deviceLabel"]', 'Dino-Lite AM4113');
-
-    // Step 4: Upload trichome image
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    // Wait for image preview
-    await expect(page.locator('[data-testid="image-preview"]')).toBeVisible();
-    await expect(page.locator('[data-testid="image-metadata"]')).toContainText('Resolution:');
-
-    // Step 5: Configure analysis options
-    await page.selectOption('[name="focusArea"]', 'trichomes');
-    await page.selectOption('[name="strainType"]', 'hybrid');
-    await page.check('[name="enableCounting"]');
-    await page.check('[name="enableMaturityAssessment"]');
-    await page.check('[name="enableHarvestReadiness"]');
-
-    // Step 6: Submit analysis
-    await page.click('[data-testid="analyze-trichomes"]');
-
-    // Step 7: Wait for analysis to complete
-    await expect(page.locator('[data-testid="analysis-progress"]')).toBeVisible();
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Step 8: Verify trichome analysis results
-    await expect(page.locator('[data-testid="maturity-stage"]')).toContainText('cloudy');
-    await expect(page.locator('[data-testid="maturity-percentage"]')).toContainText('75%');
-    await expect(page.locator('[data-testid="harvest-readiness"]')).toContainText('ready');
-
-    // Step 9: Verify trichome distribution chart
-    await expect(page.locator('[data-testid="distribution-chart"]')).toBeVisible();
-    await expect(page.locator('[data-testid="clear-trichomes"]')).toContainText('15%');
-    await expect(page.locator('[data-testid="cloudy-trichomes"]')).toContainText('70%');
-    await expect(page.locator('[data-testid="amber-trichomes"]')).toContainText('15%');
-
-    // Step 10: Verify density indicator
-    await expect(page.locator('[data-testid="trichome-density"]')).toContainText('heavy');
-
-    // Step 11: Verify metrics
-    await expect(page.locator('[data-testid="trichome-density-metric"]')).toContainText('185');
-    await expect(page.locator('[data-testid="pistil-health-metric"]')).toContainText('92%');
-
-    // Step 12: Verify harvest timing
-    await expect(page.locator('[data-testid="harvest-timing"]')).toContainText('0-3 days');
-
-    // Step 13: Verify technical analysis
-    await expect(page.locator('[data-testid="image-quality"]')).toContainText('excellent');
-    await expect(page.locator('[data-testid="focus-quality"]')).toContainText('sharp');
-    await expect(page.locator('[data-testid="lighting-condition"]')).toContainText('optimal');
-
-    // Step 14: Verify recommendations
-    await expect(page.locator('[data-testid="recommendations-list"]')).toContainText('Optimal trichome development');
-    await expect(page.locator('[data-testid="recommendations-list"]')).toContainText('Harvest window');
-  });
-
-  test('should analyze trichomes from mobile phone', async ({ page }) => {
-    // Select mobile phone device
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-mobile-phone"]');
-
-    // Configure mobile settings
-    await page.selectOption('[name="magnification"]', '100');
-    await page.fill('[name="deviceLabel"]', 'iPhone 12 Pro');
-
-    // Upload image
-    const imagePath = 'tests/fixtures/sample-mobile-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Verify mobile-specific analysis
-    await expect(page.locator('[data-testid="mobile-warning"]')).toContainText('mobile phone');
-  });
-
-  test('should validate device requirements', async ({ page }) => {
-    // Try to analyze without selecting device
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-
-    // Should show device selection error
-    await expect(page.locator('[data-testid="device-error"]')).toContainText('Device type is required');
-  });
-
-  test('should validate image resolution', async ({ page }) => {
-    // Select microscope
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    // Upload low resolution image
-    const lowResPath = 'tests/fixtures/low-resolution.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', lowResPath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-
-    // Should show resolution warning
-    await expect(page.locator('[data-testid="resolution-warning"]')).toContainText('low resolution');
-  });
-
-  test('should display trichome maturity stages correctly', async ({ page }) => {
-    // Override mock for different maturity stage
-    await page.route('**/api/trichome-analysis', async route => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          success: true,
-          analysis: {
-            trichomeAnalysis: {
-              overallMaturity: {
-                stage: 'clear',
-                percentage: 85,
-                confidence: 0.88
-              },
-              trichomeDistribution: {
-                clear: 85,
-                cloudy: 10,
-                amber: 5,
-                density: 'medium'
-              },
-              harvestReadiness: {
-                ready: false,
-                recommendation: 'Too early - wait 2-3 weeks'
-              }
-            },
-            recommendations: [
-              'Trichomes are mostly clear - plant needs more time',
-              'Monitor daily for cloudy development'
-            ]
-          }
-        })
-      });
-    });
-
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Verify clear trichome stage
-    await expect(page.locator('[data-testid="maturity-stage"]')).toContainText('clear');
-    await expect(page.locator('[data-testid="harvest-readiness"]')).toContainText('too early');
-
-    // Verify recommendations for early stage
-    await expect(page.locator('[data-testid="recommendations-list"]')).toContainText('needs more time');
-  });
-
-  test('should display amber trichome stage', async ({ page }) => {
-    await page.route('**/api/trichome-analysis', async route => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          success: true,
-          analysis: {
-            trichomeAnalysis: {
-              overallMaturity: {
-                stage: 'amber',
-                percentage: 80,
-                confidence: 0.95
-              },
-              trichomeDistribution: {
-                clear: 5,
-                cloudy: 25,
-                amber: 70,
-                density: 'heavy'
-              },
-              harvestReadiness: {
-                ready: true,
-                recommendation: 'Harvest now for maximum CBN'
-              }
-            },
-            recommendations: [
-              'Trichomes are mature with high amber content',
-              'Harvest immediately for sedative effects'
-            ]
-          }
-        })
-      });
-    });
-
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Verify amber stage
-    await expect(page.locator('[data-testid="maturity-stage"]')).toContainText('amber');
-    await expect(page.locator('[data-testid="harvest-readiness"]')).toContainText('harvest now');
-  });
-
-  test('should allow comparing multiple trichome images', async ({ page }) => {
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    // Upload first image
-    const imagePath1 = 'tests/fixtures/sample-trichome-1.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath1);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Save analysis
-    await page.click('[data-testid="save-analysis"]');
-
-    // Upload second image
-    await page.click('[data-testid="analyze-another"]');
-    const imagePath2 = 'tests/fixtures/sample-trichome-2.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath2);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Compare with previous
-    await page.click('[data-testid="compare-analysis"]');
-
-    // Should show comparison view
-    await expect(page.locator('[data-testid="comparison-view"]')).toBeVisible();
-    await expect(page.locator('[data-testid="comparison-chart"]')).toBeVisible();
-  });
-
-  test('should export trichome analysis report', async ({ page }) => {
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Export as PDF
-    const downloadPromise = page.waitForEvent('download');
-    await page.click('[data-testid="export-trichome-pdf"]');
-    const download = await downloadPromise;
-
-    expect(download.suggestedFilename()).toMatch(/trichome-analysis-\d+\.pdf$/);
-  });
-
-  test('should save trichome analysis to history', async ({ page }) => {
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Save analysis
-    await page.click('[data-testid="save-trichome-analysis"]');
-    await expect(page.locator('[data-testid="save-success"]')).toContainText('Analysis saved');
-
-    // View history
-    await page.click('[data-testid="history-tab"]');
-    await expect(page.locator('[data-testid="history-item"]')).toHaveCount(1);
-    await expect(page.locator('[data-testid="history-item"]').first()).toContainText('trichome');
-  });
-
-  test('should display trichome density visualization', async ({ page }) => {
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Verify density visualization
-    await expect(page.locator('[data-testid="density-visualization"]')).toBeVisible();
-    await expect(page.locator('[data-testid="density-indicator"]')).toContainText('heavy');
-  });
-
-  test('should work with different magnification levels', async ({ page }) => {
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    // Test with 200x magnification
-    await page.selectOption('[name="magnification"]', '200');
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-    await expect(page.locator('[data-testid="trichome-results"]')).toBeVisible({ timeout: 30000 });
-
-    // Verify magnification is noted
-    await expect(page.locator('[data-testid="magnification-note"]')).toContainText('200x');
-  });
-
-  test('should validate minimum magnification for microscope', async ({ page }) => {
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    // Set low magnification
-    await page.selectOption('[name="magnification"]', '50');
-
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-
-    // Should show magnification warning
-    await expect(page.locator('[data-testid="magnification-warning"]')).toContainText('minimum');
+const liveVisionResponse = {
+  success: true,
+  timestamp: '2026-12-05T12:00:00.000Z',
+  analysis: {
+    healthScore: 0.95,
+    issues: [],
+    recommendations: ['Keep the current feeding schedule'],
+    captureInfo: {
+      device: { id: 'fake-device', label: 'Fake Camera', mode: 'webcam', type: 'USB Webcam' },
+      resolution: { width: 640, height: 480 },
+      captureTime: '2026-12-05T12:00:00.000Z',
+      processingTime: 42,
+    },
+  },
+};
+
+const trichomeResponse = {
+  success: true,
+  analysis: {
+    maturityStage: 'peak',
+    harvestReady: true,
+    trichomeCounts: { clear: 10, cloudy: 70, amber: 20 },
+  },
+};
+
+async function openLiveVision(page: Page) {
+  await page.goto('/live-vision');
+  await expect(page.getByRole('heading', { name: 'Live Plant Vision' })).toBeVisible();
+}
+
+async function startCamera(page: Page) {
+  const startButton = page.getByRole('button', { name: 'Start Camera' });
+  await expect(startButton).toBeEnabled({ timeout: 15000 });
+  await startButton.click();
+  await expect(page.getByRole('button', { name: 'Stop Camera' })).toBeVisible({ timeout: 20000 });
+  await page.waitForFunction(() => {
+    const video = document.querySelector('video');
+    return !!video && video.readyState >= 2 && video.videoWidth > 0;
+  }, undefined, { timeout: 20000 });
+}
+
+test.describe('Live vision plant context', () => {
+  test('renders the page and its plant context controls', async ({ page }) => {
+    await openLiveVision(page);
+    await expect(page.getByText('Disconnected', { exact: true })).toBeVisible();
+    await expect(page.getByText('Plant Context')).toBeVisible();
+
+    const strainInput = page.locator('div:has(> label:text-is("Strain (Optional)")) > input');
+    await strainInput.fill('Blue Dream');
+    await expect(strainInput).toHaveValue('Blue Dream');
+
+    await page
+      .locator('div:has(> label:text-is("Growth Stage")) > select')
+      .selectOption('flowering');
+    await page
+      .locator('div:has(> label:text-is("Growing Medium")) > select')
+      .selectOption('coco');
+    await expect(page.locator('div:has(> label:text-is("Growing Medium")) > select')).toHaveValue('coco');
   });
 });
 
-test.describe('Trichome Analysis - Error Handling', () => {
-  test('should handle missing image data', async ({ page }) => {
-    await page.goto('/trichome-analysis');
+test.describe('Live vision camera workflows (Chromium fake media)', () => {
+  // One fake camera at a time: parallel workers starting two fake streams
+  // against the same dev servers proved flaky.
+  test.describe.configure({ mode: 'serial' });
 
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
+  test.use({ permissions: ['camera'] });
 
-    // Don't upload image, just submit
-    await page.click('[data-testid="analyze-trichomes"]');
+  test.skip(
+    ({ browserName }) => browserName !== 'chromium',
+    'Fake media devices are only configured for Chromium',
+  );
 
-    // Should show error
-    await expect(page.locator('[data-testid="error-message"]')).toContainText('Image data is required');
-  });
-
-  test('should handle invalid image format', async ({ page }) => {
-    await page.goto('/trichome-analysis');
-
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
-
-    // Upload non-image file
-    const invalidPath = 'tests/fixtures/invalid-file.txt';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', invalidPath);
-
-    await page.click('[data-testid="analyze-trichomes"]');
-
-    // Should show error
-    await expect(page.locator('[data-testid="error-message"]')).toContainText('Invalid image');
-  });
-
-  test('should show setup guide when AI provider unavailable', async ({ page }) => {
-    // Mock AI provider unavailable
-    await page.route('**/api/trichome-analysis', async route => {
+  test('captures a frame and renders the mocked health analysis', async ({ page }) => {
+    const requestBodies: any[] = [];
+    await page.route('**/api/live-vision', async (route) => {
+      requestBodies.push(route.request().postDataJSON());
       await route.fulfill({
-        status: 503,
+        status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          success: false,
-          error: {
-            type: 'ai_provider_unavailable',
-            message: 'AI Provider Required'
-          }
-        })
+        body: JSON.stringify(liveVisionResponse),
       });
     });
 
-    await page.goto('/trichome-analysis');
+    await openLiveVision(page);
+    await startCamera(page);
+    await page.getByRole('button', { name: 'Capture & Analyze' }).click();
 
-    await page.click('[data-testid="device-selector"]');
-    await page.click('[data-testid="device-usb-microscope"]');
+    await expect(page.getByText('Latest Analysis')).toBeVisible({ timeout: 20000 });
+    await expect(page.getByText('Health Score')).toBeVisible();
+    await expect(page.getByText('95%', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Keep the current feeding schedule')).toBeVisible();
+    await expect(page.getByText('Analysis History')).toBeVisible();
+    await expect(page.getByText('1 recent')).toBeVisible();
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible();
 
-    const imagePath = 'tests/fixtures/sample-trichome.jpg';
-    await page.setInputFiles('input[type="file"][name="trichomeImage"]', imagePath);
+    expect(requestBodies).toHaveLength(1);
+    expect(requestBodies[0].imageData).toMatch(/^data:image\/jpeg/);
+    expect(requestBodies[0].plantContext.growthStage).toBe('vegetative');
+  });
 
-    await page.click('[data-testid="analyze-trichomes"]');
+  test('runs trichome analysis in microscope mode', async ({ page }) => {
+    const requestBodies: any[] = [];
+    await page.route('**/api/trichome-analysis', async (route) => {
+      requestBodies.push(route.request().postDataJSON());
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(trichomeResponse),
+      });
+    });
 
-    // Should show setup guide
-    await expect(page.locator('[data-testid="setup-guide"]')).toBeVisible();
-    await expect(page.locator('[data-testid="setup-guide-title"]')).toContainText('AI Provider');
+    await openLiveVision(page);
+    await page.getByRole('button', { name: 'Microscope' }).click();
+    await startCamera(page);
+
+    const trichomeButton = page.getByRole('button', { name: 'Trichome Analysis' });
+    await expect(trichomeButton).toBeVisible();
+    await trichomeButton.click();
+
+    await expect.poll(() => requestBodies.length).toBe(1);
+    expect(requestBodies[0].imageData).toMatch(/^data:image\/jpeg/);
+    expect(requestBodies[0].analysisOptions.focusArea).toBe('trichomes');
+    expect(requestBodies[0].analysisOptions.enableCounting).toBe(true);
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+    await expect(
+      page.getByText('Unable to connect to AI analysis service'),
+    ).toHaveCount(0);
   });
 });

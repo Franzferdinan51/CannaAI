@@ -5,11 +5,6 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './tests/e2e',
-  // The repository also contains historical specs for UI routes that were
-  // removed before the current CannaAI photo-analysis application shipped.
-  // Keep those files for archaeological reference, but only execute tests
-  // that target routes and selectors present in the current product.
-  testMatch: /current-app-workflows\.test\.ts/,
   timeout: 60 * 1000, // 60 seconds
   expect: {
     timeout: 10000,
@@ -28,7 +23,10 @@ export default defineConfig({
   ],
   use: {
     actionTimeout: 30000,
-    baseURL: process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000',
+    // The NewUI registers a service worker that would otherwise bypass
+    // page.route API mocks; tests run without it for determinism.
+    serviceWorkers: 'block',
+    baseURL: process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:5174',
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
@@ -53,12 +51,23 @@ export default defineConfig({
     }
   ],
 
-  webServer: {
-    command: 'npm run test:server',
-    url: 'http://localhost:3000',
-    reuseExistingServer: !process.env.CI,
-    timeout: 120 * 1000
-  },
+  // The application under test is the Vite NewUI served by `vite preview`
+  // on :5174. It proxies /api calls to the backend (`next start`) on :3000,
+  // so both servers run for the duration of the suites.
+  webServer: [
+    {
+      command: 'npm run test:server',
+      url: 'http://localhost:3000/api/health',
+      reuseExistingServer: !process.env.CI,
+      timeout: 120 * 1000
+    },
+    {
+      command: 'npm run test:ui-server',
+      url: 'http://localhost:5174',
+      reuseExistingServer: !process.env.CI,
+      timeout: 120 * 1000
+    }
+  ],
 
   outputDir: 'test-results/e2e',
   preserveOutput: 'always'

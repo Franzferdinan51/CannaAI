@@ -65,10 +65,12 @@ jobs:
         run: npx playwright install --with-deps chromium firefox
 
       - name: Build application
-        # The E2E server is the root Next app; building the separate Vite UI
-        # here duplicates work and can leave the browser job waiting on an
-        # unrelated static build.
-        run: npm run build:backend
+        # The browser suites exercise the Vite NewUI served on :5174,
+        # backed by the root API server on :3000, so build both.
+        run: |
+          npm ci --prefix NewUI/cannaai-pro
+          npm run build:frontend
+          npm run build:backend
 
       - name: Run E2E tests
         run: npx playwright test
@@ -106,8 +108,12 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Build application
-        # Visual tests exercise the root Next app served by test:server.
-        run: npm run build:backend
+        # The browser suites exercise the Vite NewUI served on :5174,
+        # backed by the root API server on :3000, so build both.
+        run: |
+          npm ci --prefix NewUI/cannaai-pro
+          npm run build:frontend
+          npm run build:backend
 
       - name: Run visual tests
         run: npx playwright test --config=playwright.visual.config.ts
@@ -142,9 +148,12 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Build application
-        # Performance browser tests exercise the root Next app, not the
-        # separate Vite UI. Avoid rebuilding unrelated frontend artifacts.
-        run: npm run build:backend
+        # The browser suites exercise the Vite NewUI served on :5174,
+        # backed by the root API server on :3000, so build both.
+        run: |
+          npm ci --prefix NewUI/cannaai-pro
+          npm run build:frontend
+          npm run build:backend
 
       - name: Run performance tests
         run: npm run test:performance

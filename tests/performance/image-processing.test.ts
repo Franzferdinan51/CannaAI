@@ -1,22 +1,23 @@
 /**
- * Browser-level performance checks for the current photo-analysis workflow.
- * These checks use an in-memory fixture so CI remains hermetic.
+ * Browser-level performance checks for the current photo-analysis workflow
+ * (the Plant Health Scanner in the NewUI). Uploads use a fixed on-disk
+ * fixture so the checks stay hermetic.
  */
 import { test, expect, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
 
-const tinyPng = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-  'base64',
-);
+const imageBuffer = () =>
+  fs.readFileSync(path.join(process.cwd(), 'tests/fixtures/plant-sample.png'));
 
 const upload = async (page: Page, name = 'plant.png') => {
-  await page.goto('/photo-analysis');
-  await page.locator('[data-testid="plant-image-input"]').setInputFiles({
+  await page.goto('/scanner');
+  await page.locator('input[type="file"]').setInputFiles({
     name,
     mimeType: 'image/png',
-    buffer: tinyPng,
+    buffer: imageBuffer(),
   });
-  await expect(page.locator('[data-testid="image-preview"]')).toBeVisible();
+  await expect(page.getByAltText('Captured plant')).toBeVisible();
 };
 
 test.describe('Photo analysis performance', () => {
@@ -28,13 +29,7 @@ test.describe('Photo analysis performance', () => {
 
   test('supports repeated uploads without losing the preview', async ({ page }) => {
     for (let index = 0; index < 5; index += 1) {
-      await page.goto('/photo-analysis');
-      await page.locator('[data-testid="plant-image-input"]').setInputFiles({
-        name: `plant-${index}.png`,
-        mimeType: 'image/png',
-        buffer: tinyPng,
-      });
-      await expect(page.locator('[data-testid="image-preview"]')).toBeVisible();
+      await upload(page, `plant-${index}.png`);
     }
   });
 
