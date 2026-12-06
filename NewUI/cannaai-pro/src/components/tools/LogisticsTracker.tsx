@@ -1,11 +1,9 @@
-'use client';
-
 import React, { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Package, AlertTriangle, TrendingUp } from 'lucide-react';
-import Link from 'next/link';
+import { Link } from 'react-router-dom';
 
 // Types
 interface NutrientItem {
@@ -94,7 +92,7 @@ export default function LogisticsTracker() {
                 <p className="text-slate-400">Manage nutrients, seeds, and supplies inventory</p>
               </div>
             </div>
-            <Link href="/tools">
+            <Link to="/tools">
               <Button variant="outline" className="border-slate-600 text-slate-300">
                 Back to Tools
               </Button>

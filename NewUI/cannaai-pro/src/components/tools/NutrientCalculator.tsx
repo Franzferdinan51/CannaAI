@@ -1,5 +1,3 @@
-'use client';
-
 import React, { useState, useEffect } from 'react';
 import {
   Calculator, Beaker, Droplet, Save, History, Trash2, Plus, Copy,
@@ -19,7 +17,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
 import { Progress } from '@/components/ui/progress';
-import Link from 'next/link';
+import { Link } from 'react-router-dom';
 import { safeLocalStorage } from '@/lib/safe-local-storage';
 import { getLogger } from '@/lib/logger-browser';
 
@@ -351,7 +349,7 @@ export default function NutrientCalculatorPage() {
       <header className="mb-6">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center space-x-4">
-            <Link href="/">
+            <Link to="/">
               <Button variant="ghost" size="sm" className="text-emerald-300 hover:text-lime-400">
                 <ArrowLeft className="h-4 w-4 mr-2" />
                 Back to Dashboard

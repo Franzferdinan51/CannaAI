@@ -79,6 +79,9 @@ const Settings = lazy(() => import('./components/settings/Settings'));
 const Automation = lazy(() => import('./components/automation/AutomationSimple').then(module => ({ default: module.default })));
 const Advisors = lazy(() => import('./components/advisors/LocalMoaAdvisors'));
 const NotFound = lazy(() => import('./components/NotFound'));
+const NutrientCalculator = lazy(() => import('./components/tools/NutrientCalculator'));
+const InventoryManager = lazy(() => import('./components/tools/InventoryManager'));
+const LogisticsTracker = lazy(() => import('./components/tools/LogisticsTracker'));
 
 import { SocketProvider } from './contexts/SocketContext';
 
@@ -118,6 +121,9 @@ function AppWithSocket() {
                 <Route path="/settings" element={<Settings />} />
                 <Route path="/automation" element={<Automation />} />
                 <Route path="/advisors" element={<Advisors />} />
+                <Route path="/tools/nutrient-calculator" element={<NutrientCalculator />} />
+                <Route path="/tools/inventory" element={<InventoryManager />} />
+                <Route path="/tools/logistics" element={<LogisticsTracker />} />
 
                 {/* Nested routes for specific functionality */}
                 <Route path="/plants/:plantId" element={<Plants />} />

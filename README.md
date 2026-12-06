@@ -4,6 +4,14 @@ CannaAI is a local-first cannabis cultivation assistant. It combines plant-photo
 
 The primary AI path is local: CannaAI discovers models from LM Studio and sends text or vision requests through its OpenAI-compatible API. Hermes is supported as a separate agent provider for tool-aware chat and image analysis.
 
+## One UI (December 2026)
+
+The Vite app in `NewUI/cannaai-pro` is the only CannaAI user interface. The last
+legacy-only tools — the nutrient calculator, the inventory manager, and the
+logistics tracker — were ported into it (under `/tools/...`), and the legacy
+Next.js pages were retired. The Next.js app on port 3000 now serves the API
+only; every UI route there returns 404 by design.
+
 ## Quick start
 
 Requirements:
