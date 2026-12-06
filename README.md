@@ -126,7 +126,7 @@ CANNAAI_IMAGE_PROVIDER="hermes"
 
 Provider discovery and `/api/health-check` use the same detection logic, so a configured authenticated proxy or API server is represented consistently. Agent Evolver and the old model-conversion tooling are no longer part of the application.
 
-For Hermes as an *operator* of the whole grow system (not just a chat provider), the **cannaai-system plugin** on this repo's `hermes-plugin` branch gives Hermes native tools for both halves of the system — the [ACI-CannaAI-System](https://github.com/Franzferdinan51/ACI-CannaAI-System) tools (AC Infinity controllers + Spectron camera) and the CannaAI app. See `integrations/hermes-plugin/cannaai-system/` on that branch.
+For Hermes as an *operator* of the whole grow system (not just a chat provider), the **cannaai-system plugin** on this repo's `hermes-plugin` branch gives Hermes native tools for both halves of the system — the [ACI-CannaAI-System](https://github.com/Franzferdinan51/ACI-CannaAI-System) tools (AC Infinity controllers + Spectron camera) and the CannaAI app. The `hermes-plugin` branch is standalone: its root is the plugin folder itself.
 
 ## Phone and remote camera workflow
 
