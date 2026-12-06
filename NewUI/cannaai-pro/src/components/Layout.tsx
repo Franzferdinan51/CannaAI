@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Menu, X, Wifi, WifiOff, LayoutDashboard, ScanLine, Sprout,
   Activity, FileText, MessageSquare, Settings, Zap, ChevronRight,
-  BrainCircuit, Plus, Leaf, Scale, Calculator, Package, Truck
+  BrainCircuit, Plus, Leaf, Scale, Calculator, Package, Truck, Webcam, Dna, Layers, Images, Database, CalendarClock, Sparkles
 } from "lucide-react";
 import { useSettingsStore } from './settings/store';
 
@@ -14,12 +14,17 @@ const navGroups = [
     items: [
       { path: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
       { path: "/scanner", label: "Plant Analysis", icon: ScanLine, highlight: true },
+      { path: "/live-vision", label: "Live Vision", icon: Webcam },
       { path: "/plants", label: "Plants", icon: Sprout },
+      { path: "/breeding", label: "Breeding", icon: Dna },
+      { path: "/canopy", label: "Canopy", icon: Layers },
+      { path: "/schedules", label: "Care Schedules", icon: CalendarClock },
       { path: "/harvest", label: "Harvest", icon: Scale },
       { path: "/sensors", label: "Sensors", icon: Activity },
       { path: "/tools/nutrient-calculator", label: "Nutrient Calculator", icon: Calculator },
       { path: "/tools/inventory", label: "Inventory", icon: Package },
       { path: "/tools/logistics", label: "Logistics", icon: Truck },
+      { path: "/tools/batch-analysis", label: "Batch Analysis", icon: Images },
     ],
   },
   {
@@ -28,12 +33,14 @@ const navGroups = [
       { path: "/chat", label: "AI Assistant", icon: MessageSquare },
       { path: "/advisors", label: "MoA Advisors", icon: BrainCircuit },
       { path: "/reports", label: "Reports", icon: FileText },
+      { path: "/insights", label: "AI Insights", icon: Sparkles },
     ],
   },
   {
     label: "System",
     items: [
       { path: "/automation", label: "Automation", icon: Zap },
+      { path: "/data", label: "Data Tools", icon: Database },
       { path: "/settings", label: "Settings", icon: Settings },
     ],
   },

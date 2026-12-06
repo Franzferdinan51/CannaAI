@@ -82,6 +82,13 @@ const NotFound = lazy(() => import('./components/NotFound'));
 const NutrientCalculator = lazy(() => import('./components/tools/NutrientCalculator'));
 const InventoryManager = lazy(() => import('./components/tools/InventoryManager'));
 const LogisticsTracker = lazy(() => import('./components/tools/LogisticsTracker'));
+const BatchPhotoAnalysis = lazy(() => import('./components/tools/BatchPhotoAnalysis'));
+const LiveVision = lazy(() => import('./components/live-vision/LiveVision'));
+const Breeding = lazy(() => import('./components/breeding/Breeding'));
+const Canopy = lazy(() => import('./components/canopy/Canopy'));
+const DataTools = lazy(() => import('./components/data/DataTools'));
+const Schedules = lazy(() => import('./components/schedules/Schedules'));
+const Insights = lazy(() => import('./components/insights/Insights'));
 
 import { SocketProvider } from './contexts/SocketContext';
 
@@ -124,6 +131,13 @@ function AppWithSocket() {
                 <Route path="/tools/nutrient-calculator" element={<NutrientCalculator />} />
                 <Route path="/tools/inventory" element={<InventoryManager />} />
                 <Route path="/tools/logistics" element={<LogisticsTracker />} />
+                <Route path="/tools/batch-analysis" element={<BatchPhotoAnalysis />} />
+                <Route path="/live-vision" element={<LiveVision />} />
+                <Route path="/breeding" element={<Breeding />} />
+                <Route path="/canopy" element={<Canopy />} />
+                <Route path="/data" element={<DataTools />} />
+                <Route path="/schedules" element={<Schedules />} />
+                <Route path="/insights" element={<Insights />} />
 
                 {/* Nested routes for specific functionality */}
                 <Route path="/plants/:plantId" element={<Plants />} />

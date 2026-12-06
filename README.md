@@ -12,6 +12,14 @@ logistics tracker — were ported into it (under `/tools/...`), and the legacy
 Next.js pages were retired. The Next.js app on port 3000 now serves the API
 only; every UI route there returns 404 by design.
 
+A follow-up pass ported the remaining legacy features — batch photo analysis
+(`/tools/batch-analysis`), live vision (`/live-vision`), and the export /
+import / backup wizards (`/data`) — and finished the backend features that
+never had a UI: breeding crosses and strain lineage (`/breeding`), canopy
+measurements (`/canopy`), watering and feeding care schedules (`/schedules`),
+and AI insights (`/insights`). The settings page's notification rules are now
+backed by the server preference records instead of local-only state.
+
 ## Quick start
 
 Requirements:
