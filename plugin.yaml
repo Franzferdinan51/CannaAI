@@ -1,0 +1,52 @@
+name: cannaai-system
+version: 1.0.2
+description: >-
+  The CannaAI System as one Hermes toolset: AC Infinity controllers and
+  the Spectron camera (readings, leaf temp/VPD, cloud photos, on-demand
+  snapshots, one gated port-control tool) plus the CannaAI grow
+  assistant (health, today's grow overview, plants, sensors, alerts,
+  vision photo analysis). The ACI half drives the installed aci CLI
+  tools as subprocesses; the CannaAI half talks to the app's HTTP API.
+  Read paths are free; the single control write is gated behind an
+  explicit confirmation because a wrong light/fan change costs plants.
+author: Franzferdinan51
+license: MIT
+homepage: https://github.com/Franzferdinan51/CannaAI
+manifest_version: 2
+api_version: 1
+requires_hermes: ">=0.22.2"
+tags: [grow, cannabis, ac-infinity, spectron, camera, sensors, vision]
+provides_tools:
+  - cannaai_aci_status
+  - cannaai_aci_program
+  - cannaai_spectron_sensors
+  - cannaai_spectron_photos
+  - cannaai_spectron_snapshot
+  - cannaai_aci_set_port
+  - cannaai_health
+  - cannaai_today
+  - cannaai_plants
+  - cannaai_sensors_latest
+  - cannaai_alerts
+  - cannaai_analyze
+provides_hooks: []
+requires_env: []
+optional_env:
+  - name: CANNAI_URL
+    description: "CannaAI backend base URL (default: http://localhost:3000, or cannai_url in the plugin's local_config.json)"
+    prompt: "CannaAI backend URL"
+  - name: ACI_HOME
+    description: "Directory holding the ACI tools (aci.py, aci-photos.py, mcp/server.py). Default: ~/ac-infinity-tools"
+    prompt: "ACI tools directory"
+  - name: ACI_MCP_SERVER
+    description: "Path to the ACI MCP server (mcp/server.py) used for on-demand snapshots. Default: <ACI_HOME>/mcp/server.py"
+    prompt: "ACI MCP server path"
+config:
+  cannai_url:
+    type: string
+    required: false
+    description: "CannaAI backend base URL. Can also be set via the CANNAI_URL environment variable or cannai_url in local_config.json next to the plugin code."
+  aci_home:
+    type: string
+    required: false
+    description: "Directory holding the ACI tools. Can also be set via ACI_HOME or aci_home in local_config.json."

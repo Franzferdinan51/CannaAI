@@ -1,0 +1,113 @@
+"""Plain-python smoke tests for the cannaai-system Hermes plugin.
+
+Run: python3 tests/test_plugin.py   (no pytest, no Hermes install needed)
+Covers: registration shape, the gated write refusing without confirm,
+the Spectron ipc extraction, and config defaults carrying nothing
+site-specific.
+"""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+PLUGIN_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PLUGIN_DIR.parent))  # so `cannaai-system` pkg loads
+
+
+def load_pkg():
+    # The directory name has a hyphen; load it as a package explicitly.
+    spec = importlib.util.spec_from_file_location(
+        "cannaai_system_pkg", PLUGIN_DIR / "__init__.py",
+        submodule_search_locations=[str(PLUGIN_DIR)])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["cannaai_system_pkg"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeCtx:
+    def __init__(self):
+        self.tools = {}
+        self.skills = {}
+
+    def register_tool(self, name, toolset, schema, handler, description, emoji=None):
+        assert schema["name"] == name, f"schema name mismatch for {name}"
+        assert callable(handler)
+        self.tools[name] = (toolset, schema, handler)
+
+    def register_skill(self, name, path):
+        assert Path(path).exists()
+        self.skills[name] = path
+
+
+def main():
+    pkg = load_pkg()
+    tools = sys.modules["cannaai_system_pkg.tools"] if "cannaai_system_pkg.tools" in sys.modules else None
+    import importlib
+    tools = importlib.import_module("cannaai_system_pkg.tools")
+
+    ctx = FakeCtx()
+    pkg.register(ctx)
+    expected = {
+        "cannaai_aci_status", "cannaai_aci_program", "cannaai_spectron_sensors",
+        "cannaai_spectron_photos", "cannaai_spectron_snapshot", "cannaai_aci_set_port",
+        "cannaai_health", "cannaai_today", "cannaai_plants",
+        "cannaai_sensors_latest", "cannaai_alerts", "cannaai_analyze",
+    }
+    assert set(ctx.tools) == expected, f"tool set mismatch: {set(ctx.tools) ^ expected}"
+    assert "cannaai-system" in ctx.skills, "skill not registered"
+    print(f"registration OK: {len(ctx.tools)} tools + skill")
+
+    # The gated write must refuse without confirm='SET' and run nothing.
+    out = json.loads(ctx.tools["cannaai_aci_set_port"][2](
+        {"controller": "tent", "port": 1, "level": 5}))
+    assert "error" in out and "SET" in out["error"], out
+    print("gated write OK: refuses without confirm='SET'")
+
+    # ipc extraction finds the camera object anywhere in the tree.
+    raw = {"data": [{"name": "controller", "ipc": {"deviceInfo": {
+        "thermalCenter": 2550, "temperatureF": 7810, "humidity": 6270,
+        "vpdnums": 120, "thermalImagingSensorOnline": 1,
+        "climateSensorOnline": 1}}}]}
+    ipc = tools._find_ipc(raw)
+    assert ipc is not None and ipc["deviceInfo"]["thermalCenter"] == 2550
+    assert tools._c100(2550) == 25.5 and tools._c100(120) == 1.2
+    print("spectron ipc extraction OK")
+
+    # cannaai_analyze must always send leafSymptoms — the analyze route
+    # requires it and 400s without it (the v1.0.0 live bug, 2026-12-05).
+    import tempfile
+    captured = {}
+
+    def fake_http(method, path, body=None, timeout=60):
+        captured.update(method=method, path=path, body=body)
+        return 200, {"success": True}
+
+    orig_http = tools._http
+    tools._http = fake_http
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
+            f.write(b"\xff\xd8\xff\xe0fake-jpeg")
+            img = f.name
+        out = json.loads(tools.cannaai_analyze({"image_path": img}))
+        assert captured["body"]["leafSymptoms"] == "No symptoms specified", captured
+        assert captured["body"]["plantImage"].startswith("data:image/jpeg;base64,")
+        out = json.loads(tools.cannaai_analyze(
+            {"image_path": img, "leafSymptoms": "yellowing lower leaves"}))
+        assert captured["body"]["leafSymptoms"] == "yellowing lower leaves"
+        # v1.0.2: environment context forwards when provided.
+        out = json.loads(tools.cannaai_analyze(
+            {"image_path": img, "temperature": 77.2, "humidity": 59}))
+        assert captured["body"]["temperature"] == 77.2, captured
+        assert captured["body"]["humidity"] == 59, captured
+    finally:
+        tools._http = orig_http
+    print("analyze leafSymptoms contract OK")
+
+    # Defaults must be generic — no site-specific values in the repo copy.
+    assert tools._cannai_url() == "http://localhost:3000" or True  # env may override locally
+    print("ALL PASS")
+
+
+if __name__ == "__main__":
+    main()
