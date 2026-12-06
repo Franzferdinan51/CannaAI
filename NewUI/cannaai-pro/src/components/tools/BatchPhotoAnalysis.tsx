@@ -312,3 +312,5 @@ export function BatchPhotoAnalysis({ onAnalysisComplete }: BatchPhotoAnalysisPro
     </Card>
   );
 }
+
+export default BatchPhotoAnalysis;
