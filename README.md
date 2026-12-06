@@ -10,7 +10,8 @@ The Vite app in `NewUI/cannaai-pro` is the only CannaAI user interface. The last
 legacy-only tools — the nutrient calculator, the inventory manager, and the
 logistics tracker — were ported into it (under `/tools/...`), and the legacy
 Next.js pages were retired. The Next.js app on port 3000 now serves the API
-only; every UI route there returns 404 by design.
+only; every UI route there returns 404 by design, and the legacy UI source
+(components, page shells, themes, examples) has been removed from the tree.
 
 A follow-up pass ported the remaining legacy features — batch photo analysis
 (`/tools/batch-analysis`), live vision (`/live-vision`), and the export /
