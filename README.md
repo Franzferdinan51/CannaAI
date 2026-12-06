@@ -58,7 +58,7 @@ npm run build
 npm run start
 ```
 
-On Windows, `startup.bat` supports the same development, production, and build-only modes. Keep secrets in `.env.local`; never commit them.
+Keep secrets in `.env.local`; never commit them.
 
 ## Local AI with LM Studio
 
@@ -75,9 +75,7 @@ LM_STUDIO_BASE_URL="http://127.0.0.1:1234/v1"
 
 `LM_STUDIO_URL` is also accepted for compatibility. If a model name is not configured, CannaAI can discover available models from `/v1/models`; an explicitly configured model ID is forwarded to LM Studio even when it is not yet in the compatibility catalog, allowing downloaded models to be JIT-loaded. The Settings UI accepts exact custom model IDs in addition to the discovered list. For vision, the selected model and projector must support image input; when LM Studio reports native vision metadata, CannaAI rejects a known text-only selection instead of silently substituting another model. CannaAI accepts data URLs and raw base64 image payloads at `/api/analyze`, including photos submitted by a remote agent.
 
-When LM Studio authentication is enabled, CannaAI also reads `LM_STUDIO_API_KEY`, `LM_API_TOKEN`, or LM Studio's local token file. Do not paste the token into committed files or shell history. An authenticated catalog check is:
-
-With the LM Studio CLI, the equivalent checks are:
+When LM Studio authentication is enabled, CannaAI also reads `LM_STUDIO_API_KEY`, `LM_API_TOKEN`, or LM Studio's local token file. Do not paste the token into committed files or shell history. With the LM Studio CLI, an authenticated catalog check looks like this:
 
 ```bash
 lms server start
@@ -143,7 +141,7 @@ CANNAAI_IMAGE_PROVIDER="hermes"
 
 Provider discovery and `/api/health-check` use the same detection logic, so a configured authenticated proxy or API server is represented consistently. Agent Evolver and the old model-conversion tooling are no longer part of the application.
 
-For Hermes as an *operator* of the whole grow system (not just a chat provider), the **cannaai-system plugin** on this repo's `hermes-plugin` branch gives Hermes native tools for both halves of the system — the [ACI-CannaAI-System](https://github.com/Franzferdinan51/ACI-CannaAI-System) tools (AC Infinity controllers + Spectron camera) and the CannaAI app. The `hermes-plugin` branch is standalone: its root is the plugin folder itself.
+For Hermes as an *operator* of the whole grow system (not just a chat provider), the **cannaai-system plugin** on this repo's `hermes-plugin` branch gives Hermes native tools for both halves of the system — the [ACI-CannaAI-System](https://github.com/Franzferdinan51/ACI-CannaAI-System) tools (AC Infinity controllers + Spectron camera) and the CannaAI app. The `hermes-plugin` branch is standalone: its root is the plugin folder itself. A ready-made Hermes profile for the grow room lives on the standalone `hermes-greenhouse-profile` branch — a template (SOUL, config template, skill manifest) built on the same plugin.
 
 ## Phone and remote camera workflow
 
@@ -177,22 +175,25 @@ The assistant camera control uses the browser's real image capture flow (`captur
 - `GET /api/breeding/lineage?strainId=` — family tree for a strain plus a readable pedigree string
 - `GET /api/openclaw/status` — legacy OpenClaw-backed cultivation data/status (unsupported; see the removal note above)
 - `GET /api/lmstudio/models` — discovered LM Studio models
+- `GET /api/canopy` — canopy measurements (persisted; also POST/DELETE)
+- `GET /api/water/schedule` and `GET /api/nutrients/schedule` — watering and feeding care schedules
+- `GET /api/ai-insights` — AI insights generated from the last 24h of sensor readings
 
-Cost/revenue, harvest, inventory, cloning, canopy measurements, watering/nutrient schedules, simple analysis, and automation-action routes currently return `503` with `available:false` because those legacy endpoints do not yet have persisted models or actuator integrations. They no longer return sample records, process-memory writes, or fake execution results as if they were production data.
+Canopy measurements, watering and nutrient schedules, inventory, harvest tracking, and AI insights are live with persisted (SQLite) models and have pages in the Vite UI. Any endpoint that still lacks a persisted model or an actuator integration returns `503` with `available: false` — the API never returns sample records, process-memory writes, or fake execution results as if they were production data.
 
 The agent-facing analysis response is documented in [`docs/developer/api/agent-analysis-contract.md`](docs/developer/api/agent-analysis-contract.md).
 
 ## Project layout
 
 ```text
-src/                     Next.js app: API routes, AI providers, domain logic, and pages
+src/                     Next.js backend: API routes, AI providers, and domain logic (API only — no pages)
 server.ts                Custom Node server (Next.js + Socket.IO + WebSocket)
 NewUI/cannaai-pro/       Vite/React dashboard — the active UI; proxies API calls to the backend
 prisma/                  SQLite schema, migrations, and generated client config
 openclaw-skill/          OpenClaw skill definition and scripts
 openclaw-bridge/         Legacy reference, not required at runtime
 integrations/            Python bridges (grow-monitor, OpenClaw)
-docker/                  Docker deployment assets
+Dockerfile               Container image build for the API backend
 scripts/                 Health, build, deployment, and quality checks
 tests/                   Unit, integration, browser, security, and performance tests
 docs/                    Current guides and API documentation
@@ -206,14 +207,13 @@ npm run lint
 npm run typecheck:frontend
 npm run typecheck:local-ai
 npm run typecheck:server
-npm run typecheck:next-pages
 npm run typecheck:source
 npm run typecheck:tests
 npm run build
 npm test -- --runInBand
 ```
 
-Additional suites are available through `npm run test:integration`, `npm run test:e2e`, `npm run test:visual`, `npm run test:security`, and `npm run test:performance`. Live provider checks require the corresponding local service; tests should report those services as unavailable rather than treating that state as a successful connection. `npm run test:all` runs the unit, integration, browser, visual, performance, and security lanes together.
+Additional suites are available through `npm run test:integration`, `npm run test:e2e`, `npm run test:visual`, `npm run test:security`, and `npm run test:performance`. Live provider checks require the corresponding local service; tests should report those services as unavailable rather than treating that state as a successful connection. `npm run test:all` runs the unit, integration, browser, visual, performance, and security lanes together. The Playwright suites run against the Vite UI on port 5174 with the API mocked (service workers are blocked in the test configs so the mocks hold), and the visual suite compares against committed snapshots.
 
 ## Documentation
 
