@@ -130,6 +130,20 @@ const Sensors: React.FC<SensorsProps> = ({
       if (selectedSensor && !isCreatingSensor) {
         // Update existing sensor
         await sensorAPI.sensors.updateSensor(sensor.id, sensor);
+        // Persist calibration through the dedicated endpoint as well, so the
+        // calibration record is saved even if the general update path changes.
+        if (sensor.calibration) {
+          try {
+            await sensorAPI.sensors.calibrateSensor(sensor.id, {
+              offset: sensor.calibration.offset,
+              slope: sensor.calibration.slope,
+              calibrationPoints: sensor.calibration.calibrationPoints,
+            });
+          } catch (calErr) {
+            console.error('Failed to save sensor calibration:', calErr);
+            setError('Sensor saved, but its calibration could not be saved.');
+          }
+        }
         setSensors(prev => prev.map(s => s.id === sensor.id ? sensor : s));
       } else {
         // Create new sensor
