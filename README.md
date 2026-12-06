@@ -21,6 +21,30 @@ measurements (`/canopy`), watering and feeding care schedules (`/schedules`),
 and AI insights (`/insights`). The settings page's notification rules are now
 backed by the server preference records instead of local-only state.
 
+## Hermes plugin and greenhouse profile
+
+CannaAI is built to be operated by an agent, not just clicked through.
+The **cannaai-system plugin** gives [Hermes](https://github.com/nousresearch/hermes-agent)
+native tools for the whole grow system — twelve tools across both halves:
+
+- **Hardware** (via [ACI-CannaAI-System](https://github.com/Franzferdinan51/ACI-CannaAI-System)):
+  AC Infinity controller status and program, Spectron leaf sensors, photo
+  albums, on-demand snapshots, and a confirmation-gated port control.
+- **CannaAI app**: health, today's grow status, plants, latest sensor
+  readings, alerts, and photo analysis.
+
+The plugin lives on the standalone
+[`hermes-plugin`](https://github.com/Franzferdinan51/CannaAI/tree/hermes-plugin)
+branch — its root is the plugin folder itself, ready to install into a
+Hermes profile.
+
+On top of it sits the **greenhouse profile**: a ready-made Hermes profile
+for the grow room, with a SOUL aligned to the plugin tools and
+Spectron-only photos, a config template, and a skill manifest. It lives
+on the standalone
+[`hermes-greenhouse-profile`](https://github.com/Franzferdinan51/CannaAI/tree/hermes-greenhouse-profile)
+branch.
+
 ## Quick start
 
 Requirements:
