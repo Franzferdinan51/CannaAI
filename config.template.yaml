@@ -1,0 +1,33 @@
+# Greenhouse profile — config template
+#
+# Merge these keys into ~/.hermes/profiles/greenhouse/config.yaml.
+# This is only the profile-defining slice. NEVER copy a live profile's
+# full config.yaml into a template or another install: it contains
+# credentials (auth, messaging platforms) that are per-install secrets.
+
+model:
+  # A hemp-agri tuned model served by LM Studio works well here.
+  # Any vision-capable local model will do; the profile reads photos
+  # through the CannaAI backend's pinned vision model regardless.
+  default: your-hemp-agri-model-id
+  provider: lmstudio
+  api_mode: chat_completions
+
+toolsets:
+  - hermes-cli
+
+plugins:
+  enabled:
+    # The one plugin this profile needs. Install it into THIS profile's
+    # plugins/ folder first (profiles do not share plugin installs),
+    # with a local_config.json pointing at your CannaAI backend and
+    # your ACI tools install. See the plugin's README on the
+    # hermes-plugin branch.
+    - cannaai-system
+  disabled: []
+
+agent:
+  # Grow checks batch several tool calls and a vision analysis can
+  # take minutes; keep turns and timeouts roomy.
+  max_turns: 90
+  gateway_timeout: 1800
