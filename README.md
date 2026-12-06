@@ -2,7 +2,7 @@
 
 CannaAI is a local-first cannabis cultivation assistant. It combines plant-photo analysis, cultivation chat, room and sensor records, alerts, automation data, and agent integrations in one application.
 
-The primary AI path is local: CannaAI discovers models from LM Studio and sends text or vision requests through its OpenAI-compatible API. OpenClaw and Hermes are supported as separate agent providers for tool-aware chat and image analysis.
+The primary AI path is local: CannaAI discovers models from LM Studio and sends text or vision requests through its OpenAI-compatible API. Hermes is supported as a separate agent provider for tool-aware chat and image analysis.
 
 ## Quick start
 
@@ -102,26 +102,9 @@ Text (chat and cultivation advice):
 
 Training data: **[Duckets/hemp-agri-dataset](https://huggingface.co/datasets/Duckets/hemp-agri-dataset)**.
 
-## OpenClaw integration
+## OpenClaw integration (removed)
 
-CannaAI treats OpenClaw as a separate agent runtime. It uses the authenticated OpenClaw Gateway through the ACP transport; it does not copy OpenClaw credentials or pretend that the Gateway is a generic unauthenticated HTTP API.
-
-```bash
-openclaw gateway status --json
-openclaw agent --message "Check my grow room conditions"
-```
-
-The optional `OPENCLAW_AGENT_ID` selects the agent profile (default `main`). `OPENCLAW_ACP_URL` can explicitly select an ACP endpoint when the local OpenClaw installation requires it. The supported CannaAI skill is in [`openclaw-skill/`](openclaw-skill/); install it with:
-
-```bash
-ln -sf "$PWD/openclaw-skill" ~/.openclaw/skills/cannaai
-```
-
-The tracked `openclaw-bridge/` directory is retained as a legacy reference. It is not required by the active CannaAI integration and should not be started on the OpenClaw Gateway port.
-
-See [`docs/guides/README-OPENCLAW.md`](docs/guides/README-OPENCLAW.md) for the agent contract and troubleshooting guidance.
-
-OpenClaw is not required for local LM Studio chat or analysis. Keep its credentials and runtime separate from Hermes; CannaAI reports each provider independently.
+OpenClaw support was pulled and is no longer maintained or configured: the supported agent runtime is Hermes, and the primary AI path is local LM Studio. The provider code, the `/api/openclaw/status` route, `openclaw-skill/`, and the legacy `openclaw-bridge/` remain in the tree as historical reference only — they are not part of the supported system, and `docs/guides/README-OPENCLAW.md` is kept for the same reason.
 
 ## Hermes integration
 
@@ -147,7 +130,7 @@ For Hermes as an *operator* of the whole grow system (not just a chat provider),
 
 ## Phone and remote camera workflow
 
-An OpenClaw or Hermes agent can capture a phone photo and submit it to CannaAI through `/api/analyze`. The request may contain `image` or `plantImage` as a data URL or raw base64, plus optional plant, room, strain, and environmental context.
+A Hermes agent can capture a phone photo and submit it to CannaAI through `/api/analyze`. The request may contain `image` or `plantImage` as a data URL or raw base64, plus optional plant, room, strain, and environmental context.
 
 For a phone outside the development machine, expose CannaAI through a trusted HTTPS/Tailscale address and set explicit origins in production:
 
@@ -175,7 +158,7 @@ The assistant camera control uses the browser's real image capture flow (`captur
 - `POST /api/breeding/crosses` — record a pollination/breeding event (parents, generation, seeds, notes)
 - `GET /api/breeding/crosses` — list recorded crosses
 - `GET /api/breeding/lineage?strainId=` — family tree for a strain plus a readable pedigree string
-- `GET /api/openclaw/status` — current OpenClaw-backed cultivation data/status
+- `GET /api/openclaw/status` — legacy OpenClaw-backed cultivation data/status (unsupported; see the removal note above)
 - `GET /api/lmstudio/models` — discovered LM Studio models
 
 Cost/revenue, harvest, inventory, cloning, canopy measurements, watering/nutrient schedules, simple analysis, and automation-action routes currently return `503` with `available:false` because those legacy endpoints do not yet have persisted models or actuator integrations. They no longer return sample records, process-memory writes, or fake execution results as if they were production data.
@@ -233,6 +216,5 @@ MIT — see [LICENSE](LICENSE).
 
 - [GitHub repository](https://github.com/Franzferdinan51/CannaAI)
 - [ACI-CannaAI-System](https://github.com/Franzferdinan51/ACI-CannaAI-System) — the hardware half of the system: AC Infinity controller + Spectron camera tools
-- [OpenClaw](https://openclaw.ai)
 - [Hermes Agent](https://github.com/nousresearch/hermes-agent)
 - [LM Studio CLI](https://github.com/lmstudio-ai/lms)
