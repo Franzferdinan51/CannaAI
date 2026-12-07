@@ -13,6 +13,7 @@ import {
   GrowthStage,
   HealthStatus
 } from './types';
+import { getLogger } from '../../lib/logger-browser';
 import plantsAPI from './api-client';
 
 // Import UI components
@@ -144,10 +145,10 @@ const Plants: React.FC = () => {
       }));
 
       if (failures.length > 0) {
-        console.warn('Partial plant data load:', failures);
+        getLogger().warn('partial_plant_data_load', { failures });
       }
     } catch (error) {
-      console.error('Failed to load initial data:', error);
+      getLogger().error('failed_to_load_initial_data', { error: error instanceof Error ? error.message : 'unknown' });
       setState(prev => ({
         ...prev,
         isLoading: false,
@@ -188,7 +189,7 @@ const Plants: React.FC = () => {
       const updatedInventory = await plantsAPI.getPlantInventory();
       setState(prev => ({ ...prev, inventory: updatedInventory }));
     } catch (error) {
-      console.error('Failed to create plant:', error);
+      getLogger().error('failed_to_create_plant', { error: error instanceof Error ? error.message : 'unknown' });
       setState(prev => ({
         ...prev,
         isCreating: false,
@@ -212,7 +213,7 @@ const Plants: React.FC = () => {
       }));
       return true;
     } catch (error) {
-      console.error('Failed to update plant:', error);
+      getLogger().error('failed_to_update_plant', { error: error instanceof Error ? error.message : 'unknown' });
       setState(prev => ({
         ...prev,
         isUpdating: false,
@@ -271,7 +272,7 @@ const Plants: React.FC = () => {
       }));
       setSelectedPlant(null);
     } catch (error) {
-      console.error('Failed to delete plant:', error);
+      getLogger().error('failed_to_delete_plant', { error: error instanceof Error ? error.message : 'unknown' });
       setState(prev => ({
         ...prev,
         isLoading: false,
@@ -296,7 +297,7 @@ const Plants: React.FC = () => {
         isLoading: false
       }));
     } catch (error) {
-      console.error('Failed to search plants:', error);
+      getLogger().error('failed_to_search_plants', { error: error instanceof Error ? error.message : 'unknown' });
       setState(prev => ({
         ...prev,
         isLoading: false,

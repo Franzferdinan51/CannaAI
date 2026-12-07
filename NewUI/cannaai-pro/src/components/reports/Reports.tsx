@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { confirmDialog } from '@/lib/dialogs';
 import { motion, AnimatePresence } from 'framer-motion';
+import { getLogger } from '../../lib/logger-browser';
 import toast from 'react-hot-toast';
 
 // Import sub-components
@@ -146,7 +147,7 @@ export const Reports: React.FC<ReportsProps> = ({ className = '' }) => {
       const data = await reportsApi.getReports();
       setReports(data.reports);
     } catch (error) {
-      console.error('Failed to load reports:', error);
+      getLogger().error('failed_to_load_reports', { error: error instanceof Error ? error.message : 'unknown' });
       setReports([]);
       setLoadError(error instanceof Error ? error.message : 'Unable to load reports');
     } finally {
@@ -311,7 +312,7 @@ export const Reports: React.FC<ReportsProps> = ({ className = '' }) => {
         throw new Error('The report could not be created.');
       }
     } catch (error) {
-      console.error('Failed to create report:', error);
+      getLogger().error('failed_to_create_report', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error(error instanceof Error ? error.message : 'Failed to create report');
     } finally {
       setPendingAction(null);
@@ -332,7 +333,7 @@ export const Reports: React.FC<ReportsProps> = ({ className = '' }) => {
         throw new Error('The report could not be generated.');
       }
     } catch (error) {
-      console.error('Failed to generate report:', error);
+      getLogger().error('failed_to_generate_report', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error(error instanceof Error ? error.message : 'Failed to generate report');
     } finally {
       setPendingAction(null);
@@ -361,7 +362,7 @@ export const Reports: React.FC<ReportsProps> = ({ className = '' }) => {
         throw new Error('The report export could not be created.');
       }
     } catch (error) {
-      console.error('Failed to export report:', error);
+      getLogger().error('failed_to_export_report', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error(error instanceof Error ? error.message : 'Failed to export report');
     } finally {
       setPendingAction(null);
@@ -383,7 +384,7 @@ export const Reports: React.FC<ReportsProps> = ({ className = '' }) => {
         throw new Error('The report could not be deleted.');
       }
     } catch (error) {
-      console.error('Failed to delete report:', error);
+      getLogger().error('failed_to_delete_report', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error(error instanceof Error ? error.message : 'Failed to delete report');
     } finally {
       setPendingAction(null);
@@ -403,7 +404,7 @@ export const Reports: React.FC<ReportsProps> = ({ className = '' }) => {
         throw new Error('The report could not be duplicated.');
       }
     } catch (error) {
-      console.error('Failed to duplicate report:', error);
+      getLogger().error('failed_to_duplicate_report', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error(error instanceof Error ? error.message : 'Failed to duplicate report');
     } finally {
       setPendingAction(null);

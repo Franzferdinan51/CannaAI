@@ -27,6 +27,7 @@ import {
   Circle
 } from 'lucide-react';
 
+import { getLogger } from '../../lib/logger-browser';
 interface LiveCameraProps {
   onImageCapture: (imageData: string, deviceInfo: any) => void;
   onTrichomeAnalysis?: (imageData: string, deviceInfo: any) => void;
@@ -154,7 +155,7 @@ export default function LiveCamera({
         }
       }
     } catch (err) {
-      console.error('Error getting devices:', err);
+      getLogger().error('live_camera_devices_error', { error: err instanceof Error ? err.message : 'unknown' });
       setError('Unable to access camera devices');
     }
   }, [selectedDevice, isMobileDevice]);
@@ -162,11 +163,11 @@ export default function LiveCamera({
   // Start video stream with fallback mechanism
   const startStream = useCallback(async () => {
     const attemptStream = async (constraints: MediaStreamConstraints, attemptName: string): Promise<MediaStream> => {
-      console.log(`Attempt ${attemptName}:`, constraints);
+      getLogger().debug('live_camera_stream_attempt', { attempt: attemptName });
       try {
         return await navigator.mediaDevices.getUserMedia(constraints);
       } catch (err) {
-        console.error(`Attempt ${attemptName} failed:`, err);
+        getLogger().error('live_camera_stream_attempt_failed', { attempt: attemptName, error: err instanceof Error ? err.message : 'unknown' });
         throw err;
       }
     };
@@ -202,7 +203,7 @@ export default function LiveCamera({
         lastError = err as Error;
 
         // Attempt 2: Fallback without exact device ID
-        console.log('Fallback: Trying without exact device ID');
+        getLogger().debug('live_camera_fallback_no_exact_device');
         const fallbackVideoConstraints: MediaTrackConstraints = {
           width: { ideal: resolution.width, min: 320 },
           height: { ideal: resolution.height, min: 240 },
@@ -224,7 +225,7 @@ export default function LiveCamera({
           lastError = fallbackErr as Error;
 
           // Attempt 3: Basic constraints for maximum compatibility
-          console.log('Fallback: Trying basic constraints');
+          getLogger().debug('live_camera_fallback_basic_constraints');
           const basicConstraints = {
             video: true,
             audio: false
@@ -248,22 +249,18 @@ export default function LiveCamera({
         throw new Error('No video tracks found in stream');
       }
 
-      console.log('Stream obtained successfully:', {
-        trackCount: videoTracks.length,
-        trackSettings: videoTracks[0].getSettings(),
-        trackCapabilities: videoTracks[0].getCapabilities?.()
-      });
+      getLogger().debug('live_camera_stream_obtained', { trackCount: videoTracks.length });
 
           // Enhanced video element binding with retry mechanism
       const bindStreamToVideo = async (stream: MediaStream, retries = 3): Promise<void> => {
         for (let attempt = 1; attempt <= retries; attempt++) {
-          console.log(`Video binding attempt ${attempt}/${retries}`);
+          getLogger().debug('live_camera_video_binding_attempt', { attempt, retries });
 
           // Wait for video element to be available with better timing
           let attempts = 0;
           let maxAttempts = 30; // Increased attempts
           while (!videoRef.current && attempts < maxAttempts) {
-            console.log(`Waiting for video element... (${attempts + 1}/${maxAttempts})`);
+            getLogger().debug('live_camera_waiting_for_video_element', { attempt: attempts + 1, maxAttempts });
             await new Promise(resolve => setTimeout(resolve, 50)); // Reduced wait time
             attempts++;
 
@@ -274,7 +271,7 @@ export default function LiveCamera({
           }
 
           const videoElement = videoRef.current;
-          console.log('Video element found, attempting to bind stream');
+          getLogger().debug('live_camera_video_element_found');
 
           try {
             // Clear any existing stream
@@ -285,21 +282,21 @@ export default function LiveCamera({
 
             // Set up video element event handlers before binding
             videoElement.onloadedmetadata = () => {
-              console.log('Video metadata loaded successfully');
+              getLogger().debug('live_camera_video_metadata_loaded');
               videoElement.play().catch(playError => {
-                console.error('Video play failed:', playError);
+                getLogger().error('live_camera_video_play_failed', { error: playError instanceof Error ? playError.message : 'unknown' });
                 setError('Video playback failed: ' + playError.message);
               });
             };
 
             videoElement.onerror = (event) => {
-              console.error('Video element error:', event);
+              getLogger().error('live_camera_video_element_error');
               setError('Video element error occurred');
               setIsStreaming(false);
             };
 
             videoElement.oncanplay = () => {
-              console.log('Video can play');
+              getLogger().debug('live_camera_video_can_play');
             };
 
             // Bind the stream
@@ -311,7 +308,7 @@ export default function LiveCamera({
 
             // Verify the stream is bound
             if (videoElement.srcObject === stream) {
-              console.log('Stream bound to video element successfully');
+              getLogger().debug('live_camera_stream_bound');
               setIsStreaming(true);
               return; // Success!
             } else {
@@ -319,7 +316,7 @@ export default function LiveCamera({
             }
 
           } catch (error) {
-            console.error(`Video binding attempt ${attempt} failed:`, error);
+            getLogger().error('live_camera_video_binding_failed', { attempt, error: error instanceof Error ? error.message : 'unknown' });
             if (attempt === retries) {
               throw error;
             }
@@ -332,15 +329,15 @@ export default function LiveCamera({
       try {
         await bindStreamToVideo(stream, 3);
         setIsStarting(false);
-        console.log('Video stream binding completed successfully');
+        getLogger().debug('live_camera_stream_binding_completed');
       } catch (videoError) {
-        console.error('Failed to bind stream to video element after all attempts:', videoError);
+        getLogger().error('live_camera_stream_binding_exhausted', { error: videoError instanceof Error ? videoError.message : 'unknown' });
         // Stop the stream since we can't bind it
         stream.getTracks().forEach(track => track.stop());
         throw videoError;
       }
     } catch (err: any) {
-      console.error('All stream attempts failed:', err);
+      getLogger().error('live_camera_all_stream_attempts_failed', { error: err instanceof Error ? err.message : 'unknown' });
 
       // Provide user-friendly error messages
       let userMessage = err.message || 'Unable to access camera';
@@ -986,34 +983,30 @@ export default function LiveCamera({
             <div className="mt-2">
               <Button
                 onClick={() => {
-                  console.log('=== DEBUG INFO ===');
-                  console.log('Is Mobile:', isMobileDevice);
-                  console.log('Is Streaming:', isStreaming);
-                  console.log('Camera Mode:', cameraMode);
-                  console.log('Selected Device:', selectedDevice);
-                  console.log('Devices:', devices);
-                  console.log('Video Element:', videoRef.current);
-                  console.log('Stream:', streamRef.current);
-                  if (videoRef.current) {
-                    console.log('Video Properties:', {
+                  getLogger().info('live_camera_debug_info', {
+                    isMobile: isMobileDevice,
+                    isStreaming,
+                    cameraMode,
+                    selectedDevice,
+                    deviceCount: devices.length,
+                    hasVideoElement: !!videoRef.current,
+                    hasStream: !!streamRef.current,
+                    video: videoRef.current ? {
                       videoWidth: videoRef.current.videoWidth,
                       videoHeight: videoRef.current.videoHeight,
                       readyState: videoRef.current.readyState,
                       paused: videoRef.current.paused,
                       currentTime: videoRef.current.currentTime
-                    });
-                  }
-                  if (streamRef.current) {
-                    const tracks = streamRef.current.getVideoTracks();
-                    console.log('Stream Tracks:', tracks.map(t => ({
+                    } : undefined,
+                    tracks: streamRef.current ? streamRef.current.getVideoTracks().map(t => ({
                       id: t.id,
                       label: t.label,
                       enabled: t.enabled,
                       muted: t.muted,
                       readyState: t.readyState,
                       settings: t.getSettings()
-                    })));
-                  }
+                    })) : undefined
+                  });
                 }}
                 variant="outline"
                 size="sm"
