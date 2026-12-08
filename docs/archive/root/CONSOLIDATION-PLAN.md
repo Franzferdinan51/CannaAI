@@ -1,5 +1,9 @@
 # CannaAI + Duck CLI + AI Council + OpenClaw Integration Plan
 
+> Historical OpenClaw proposal. Its sample registrations, commands and planned
+> tool names are archival. For the current HTTP MCP inventory and invocation
+> examples, see the [project README](../../../README.md#agent-tool-discovery).
+
 **Status:** Draft - Ready for Review  
 **Date:** 2026-04-19  
 **Version:** 1.0
@@ -474,7 +478,7 @@ curl http://localhost:3000/api/mcp -X POST -H "Content-Type: application/json" \
 # Test CannaAI MCP
 curl -X POST http://localhost:3000/api/mcp \
   -H "Content-Type: application/json" \
-  -d '{"method":"tools/call","params":{"name":"get_plants"}}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_plants","arguments":{}}}'
 
 # Test AI Council deliberation
 curl -X POST http://localhost:3001/api/ask \

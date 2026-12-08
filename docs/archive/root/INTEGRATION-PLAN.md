@@ -1,4 +1,8 @@
 # CannaAI Integration Plan
+
+> Historical OpenClaw proposal. Its sample registrations, commands and planned
+> tool names are archival. For the current HTTP MCP inventory and invocation
+> examples, see the [project README](../../../README.md#agent-tool-discovery).
 ## Duck CLI + OpenClaw + AI Council — Full Integration Blueprint
 
 **Date:** 2026-04-19  
@@ -166,9 +170,9 @@ Alternatively, if OpenClaw uses a `mcpServers` key at top level:
 }
 ```
 
-### 2.2 CannaAI MCP Tools (Already Implemented)
+### 2.2 Proposed CannaAI MCP tools
 
-The MCP route exposes 30+ tools including:
+The proposal listed the following tool names. Use current discovery before invoking tools:
 - `get_plants`, `get_plant`, `add_plant`, `update_plant`, `delete_plant`
 - `get_sensors`, `get_temperature`, `get_humidity`, `get_vpd`, `get_light_level`, `get_co2_level`
 - `get_grow_stats`, `get_grow_log`, `add_log_entry`

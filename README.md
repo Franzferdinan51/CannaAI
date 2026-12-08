@@ -169,7 +169,7 @@ For Hermes as an *operator* of the whole grow system (not just a chat provider),
 
 ## Phone and remote camera workflow
 
-A Hermes agent can capture a phone photo and submit it to CannaAI through `/api/analyze`. The request may contain `image` or `plantImage` as a data URL or raw base64, plus optional plant, room, strain, and environmental context.
+A Hermes agent can capture a phone photo and submit it to CannaAI through `/api/analyze`. Include `leafSymptoms` and send the photo as `plantImage` or `image`, as a data URL or raw base64. Plant ID, strain, and environmental context are optional.
 
 For a phone outside the development machine, expose CannaAI through a trusted HTTPS/Tailscale address and set explicit origins in production:
 
@@ -206,6 +206,22 @@ The assistant camera control uses the browser's real image capture flow (`captur
 Canopy measurements, watering and nutrient schedules, inventory, harvest tracking, and AI insights are live with persisted (SQLite) models and have pages in the Vite UI. Any endpoint that still lacks a persisted model or an actuator integration returns `503` with `available: false` — the API never returns sample records, process-memory writes, or fake execution results as if they were production data.
 
 The agent-facing analysis response is documented in [`docs/developer/api/agent-analysis-contract.md`](docs/developer/api/agent-analysis-contract.md).
+
+## Agent tool discovery
+
+The CannaAI HTTP MCP endpoint is `POST /api/mcp`. Send `tools/list` to
+discover its raw tool IDs and argument schemas. This JSON-RPC request
+gets the first page of plants:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_plants","arguments":{}}}
+```
+
+For a client that uses deferred tools, find the action with `tool_search`
+and pass the exact result name, including its namespace, to `tool_call`.
+The namespace comes from the client registration. Native Hermes tools
+are registered by the `cannaai-system` plugin on the `hermes-plugin`
+branch. These surfaces do not register `cannaai_block_guide`.
 
 ## Project layout
 

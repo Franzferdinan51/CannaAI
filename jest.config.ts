@@ -20,7 +20,7 @@ const config: Config = {
     '<rootDir>/tests/e2e/',
     '<rootDir>/tests/visual/',
     '<rootDir>/tests/performance/',
-    '<rootDir>/tests/security/'
+    '<rootDir>/tests/security/validation\\.test\\.ts$'
   ],
   collectCoverageFrom: [
     'src/**/*.{ts,tsx}',

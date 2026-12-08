@@ -1,5 +1,8 @@
 # CannaAI and OpenClaw
 
+> Historical OpenClaw integration. Hermes is the supported agent runtime.
+> See the [project README](../../README.md#agent-tool-discovery) for current tool discovery.
+
 CannaAI and OpenClaw are separate programs. CannaAI owns the cultivation API and dashboard; OpenClaw owns agent identity, Gateway authentication, tool permissions, and model routing.
 
 ## Active transport

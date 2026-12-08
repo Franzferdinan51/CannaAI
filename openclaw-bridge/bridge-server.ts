@@ -243,7 +243,7 @@ app.post('/v1/vision/analyze', async (req, res) => {
     }
     
     // Call chat completions with image
-    const response = await fetch(`http://localhost:${PORT}/v1/chat/completions`, {
+    const response = await fetch(`http://127.0.0.1:${PORT}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -269,12 +269,12 @@ app.post('/v1/vision/analyze', async (req, res) => {
 });
 
 // Start server
-app.listen(PORT, '0.0.0.0', () => {
+app.listen(PORT, '127.0.0.1', () => {
   console.log(`🦞 OpenClaw HTTP Bridge running on port ${PORT}`);
   console.log(`📍 Endpoints:`);
-  console.log(`   GET  http://localhost:${PORT}/health`);
-  console.log(`   GET  http://localhost:${PORT}/v1/models`);
-  console.log(`   POST http://localhost:${PORT}/v1/chat/completions`);
-  console.log(`   POST http://localhost:${PORT}/v1/vision/analyze`);
+  console.log(`   GET  http://127.0.0.1:${PORT}/health`);
+  console.log(`   GET  http://127.0.0.1:${PORT}/v1/models`);
+  console.log(`   POST http://127.0.0.1:${PORT}/v1/chat/completions`);
+  console.log(`   POST http://127.0.0.1:${PORT}/v1/vision/analyze`);
   console.log(`\n🔗 OpenClaw Gateway: http://localhost:18789`);
 });

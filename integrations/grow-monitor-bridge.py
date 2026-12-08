@@ -2,39 +2,29 @@
 """
 Grow Monitor Bridge - Feeds AC Infinity data from OpenClaw grow monitoring to CannaAI
 
-Usage: python3 grow-monitor-bridge.py [screenshot_path]
+Usage: python3 grow-monitor-bridge.py
 """
 
 import sys
 import json
+import os
 import requests
 from pathlib import Path
 
 # Configuration
-CANNAI_URL = "http://localhost:3000"
-GROW_LOGS_DIR = "/home/duckets/.openclaw/workspace/grow-logs"
+CANNAI_URL = os.environ.get("CANNAAI_API_URL", "http://localhost:3000").rstrip("/")
+GROW_LOGS_DIR = Path(os.environ.get("GROW_LOGS_DIR", "~/.openclaw/workspace/grow-logs")).expanduser()
+API_TOKEN = os.environ.get("CANNAAI_API_TOKEN")
+HEADERS = {"Authorization": f"Bearer {API_TOKEN}"} if API_TOKEN else {}
 
-def extract_ac_infinity_data(screenshot_path=None):
-    """Extract environmental data from AC Infinity screenshot or use latest"""
-    if screenshot_path:
-        # TODO: Implement OCR extraction
-        pass
-    
-    # Use latest data file if available
-    latest_data = GROW_LOGS_DIR + "/data/latest.json"
-    if Path(latest_data).exists():
-        with open(latest_data) as f:
-            return json.load(f)
-    
-    # Default values (should be replaced with actual data)
-    return {
-        "inside_temp": 75.1,
-        "inside_humidity": 38.7,
-        "inside_vpd": 1.81,
-        "outside_temp": 77.9,
-        "outside_humidity": 33.9,
-        "outside_vpd": 2.09
-    }
+def extract_ac_infinity_data():
+    """Read the latest measured environmental data."""
+    try:
+        with (GROW_LOGS_DIR / "data" / "latest.json").open() as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 def send_to_cannai(data):
     """Send sensor data to CannaAI API"""
@@ -49,7 +39,7 @@ def send_to_cannai(data):
     }
     
     try:
-        response = requests.post(url, json=payload, timeout=5)
+        response = requests.post(url, json=payload, headers=HEADERS, timeout=5)
         result = response.json()
         
         if response.status_code == 200:
@@ -70,6 +60,8 @@ def main():
     
     # Extract data
     data = extract_ac_infinity_data()
+    if not data or any(data.get(key) is None for key in ("inside_temp", "inside_humidity")):
+        sys.exit("No measured temperature and humidity found; no reading submitted.")
     print(f"📊 AC Infinity Data:")
     print(f"   Inside: {data.get('inside_temp')}°F, {data.get('inside_humidity')}% RH")
     print(f"   VPD: {data.get('inside_vpd')} kPa")

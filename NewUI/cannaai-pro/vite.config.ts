@@ -8,7 +8,7 @@ export default defineConfig(({ mode }) => {
     const backendTarget = (configuredBackend || `http://127.0.0.1:${env.PORT || '3000'}`)
       .replace(/\/api\/?$/, '')
       .replace(/\/$/, '');
-    // Allow serving over Tailscale/LAN: CANNAI_FRONTEND_ALLOWED_HOSTS="100.68.208.113"
+    // Configure CANNAAI_FRONTEND_ALLOWED_HOSTS for additional allowed hostnames.
     const allowedHosts = ['localhost', '127.0.0.1'];
     const extraHosts = (env.CANNAAI_FRONTEND_ALLOWED_HOSTS || '')
       .split(',')

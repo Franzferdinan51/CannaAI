@@ -1,42 +1,22 @@
 # OpenClaw Integration Updates - February 24, 2026
 
+> Historical OpenClaw integration. Hermes is the supported agent runtime.
+> Current registration and invocation details are in the [project README](../../README.md#agent-tool-discovery).
+
 ## 🎯 New Features Added
 
-### 1. Enhanced Grow Monitor API
-**Endpoint:** `/api/grow-monitor/data`
+### 1. Grow Monitor API
 
-**Capabilities:**
-- ✅ Complete environmental data submission (temp, humidity, VPD, CO2)
-- ✅ Photo storage integration
-- ✅ Automatic alert generation
-- ✅ Historical data retrieval with filtering
-- ✅ OpenClaw bridge ready
-
-**Usage:**
-```bash
-# Submit grow monitoring data
-curl -X POST http://localhost:3000/api/grow-monitor/data \
-  -H "Content-Type: application/json" \
-  -d '{
-    "environmental": {
-      "temperature": 75.1,
-      "humidity": 38.7,
-      "vpd": 1.81
-    },
-    "roomId": "3x3_tent",
-    "source": "openclaw_bridge"
-  }'
-
-# Retrieve historical data
-curl "http://localhost:3000/api/grow-monitor/data?roomId=3x3_tent&limit=50"
-```
+The legacy bridge now submits measured temperature, humidity and optional
+VPD to `POST /api/sensors` as top-level JSON fields. Use `GET /api/sensors`
+for sensor history. Photos use the analysis endpoint separately.
 
 ### 2. OpenClaw Bridge Script
 **File:** `integrations/openclaw-grow-bridge.py`
 
 **Features:**
 - ✅ Automated data extraction from AC Infinity
-- ✅ Screenshot-based data fallback
+- ✅ Reads measured data from the configured grow-log folder
 - ✅ Alert handling and display
 - ✅ Connection testing
 - ✅ Verbose mode for debugging

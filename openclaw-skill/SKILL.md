@@ -2,7 +2,7 @@
 
 **Purpose:** Plant health analysis, grow monitoring, and cannabis cultivation expertise for OpenClaw agents
 
-**Status:** Active integration skill
+**Status:** Historical OpenClaw adapter. Hermes is the supported agent runtime.
 
 ---
 
@@ -12,8 +12,7 @@ Allows any OpenClaw agent to:
 - ✅ Analyze plant photos for health issues
 - ✅ Get strain-specific growing advice
 - ✅ Monitor environmental data (temp, humidity, VPD)
-- ✅ Track grow progress over time
-- ✅ Get harvest predictions
+- ✅ Estimate harvest timing by flower day
 - ✅ Diagnose pests, diseases, nutrient issues
 
 ---
@@ -54,16 +53,18 @@ openclaw agent --message "What's the optimal humidity for Grand Daddy Purple in 
 
 ### Harvest Prediction
 ```bash
-openclaw agent --message "When should I harvest based on trichome photos?"
+openclaw agent --message "Estimate harvest timing from the strain type and flower day"
 ```
 
 ---
 
-## 🔧 API Endpoints
+## Legacy adapter exports
 
-The skill exposes these methods to OpenClaw agents:
+These are the keys in `index.ts`. They describe what a loader can register.
+When a runtime supports deferred tools, use its discovery result as the
+invocation name. The similarly named HTTP MCP tools have separate schemas.
 
-### `cannaai.analyze`
+### `analyze_plant`
 Analyze plant health from photo
 
 **Input:**
@@ -86,7 +87,7 @@ Analyze plant health from photo
 }
 ```
 
-### `cannaai.environment`
+### `get_environment`
 Check environmental conditions
 
 **Input:**
@@ -99,14 +100,14 @@ Check environmental conditions
 **Output:**
 ```json
 {
-  "temperature": 74.7,
-  "humidity": 39.0,
-  "vpd": 1.78,
-  "status": "optimal"
+  "success": true,
+  "environment": {"temperature": 74.7, "humidity": 39.0, "vpd": 1.78},
+  "readings": [],
+  "status": "ok"
 }
 ```
 
-### `cannaai.strain-info`
+### `get_strain_info`
 Get strain-specific growing info
 
 **Input:**
@@ -119,13 +120,28 @@ Get strain-specific growing info
 **Output:**
 ```json
 {
-  "type": "Indica",
-  "flowerTime": "8-9 weeks",
-  "optimalTemp": "65-80°F",
-  "optimalHumidity": "40-50%",
-  "notes": "Purples in cold temperatures"
+  "success": true,
+  "strain": "Grand Daddy Purple",
+  "info": {
+    "type": "Indica",
+    "flowerTime": "60 days",
+    "optimalTemp": "65-80°F",
+    "optimalHumidity": "40-50%",
+    "notes": "Purples in cold temperatures"
+  },
+  "fromDatabase": true
 }
 ```
+
+### `track_growth`
+
+Requires `stage` and `day`. Returns `logged: false` because the legacy
+arguments do not identify an existing plant.
+
+### `predict_harvest`
+
+Requires `strain` and `flowerDay`. The estimate uses the strain type and
+flower day. The optional legacy `trichomeImage` field is ignored.
 
 ---
 
@@ -176,7 +192,7 @@ Add to `~/.openclaw/workspace/AGENTS.md`:
 
 ```bash
 # Test skill directly
-openclaw skill test cannaai --method analyze --input test-plant.jpg
+npm test -- --runTestsByPath tests/unit/openclaw-skill.test.ts
 
 # Test via agent
 openclaw agent --message "What's wrong with this plant?" --file sick-plant.jpg
@@ -203,8 +219,7 @@ openclaw agent --message "What's wrong with this plant?" --file sick-plant.jpg
 
 ---
 
-The skill is ready to link into an OpenClaw installation. The CannaAI API
-and the OpenClaw agent remain separate processes and credentials.
+The CannaAI API and the OpenClaw agent run as separate processes with separate credentials.
 
 ---
 

@@ -49,6 +49,7 @@ function generateSignature(payload: string, secret: string): string {
 // Verify webhook signature
 export function verifySignature(payload: string, signature: string, secret: string): boolean {
   const expectedSignature = generateSignature(payload, secret);
+  if (!/^[0-9a-f]{64}$/i.test(signature)) return false;
   return crypto.timingSafeEqual(
     Buffer.from(signature, 'hex'),
     Buffer.from(expectedSignature, 'hex')

@@ -1,5 +1,8 @@
 # 🌿 OpenClaw + CannaAI Integration - Complete Summary
 
+> Historical OpenClaw integration. Hermes is the supported agent runtime.
+> See the [project README](../README.md#agent-tool-discovery) for current tool discovery.
+
 **Date:** 2026-02-23  
 **Status:** ✅ **COMPLETE**  
 **Commits:** CannaAI + OpenClaw workspace

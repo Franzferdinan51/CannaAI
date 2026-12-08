@@ -1,5 +1,8 @@
 # OpenClaw Grow Monitor + CannaAI Integration
 
+> Historical OpenClaw integration. Hermes is the supported agent runtime.
+> See the [project README](../README.md#agent-tool-discovery) for current tool discovery.
+
 **Status:** 🚧 In Progress (2026-02-23)  
 **Purpose:** Connect autonomous grow monitoring system with CannaAI cultivation management
 
@@ -215,9 +218,8 @@ POST http://localhost:3000/api/analyze
 Content-Type: application/json
 
 {
-  "image": "base64_encoded_image",
-  "roomId": "3x3_tent",
-  "analysisType": "health_check"
+  "plantImage": "base64_encoded_image",
+  "leafSymptoms": "No symptoms specified"
 }
 ```
 

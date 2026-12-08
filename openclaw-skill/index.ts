@@ -171,36 +171,33 @@ export const tools = {
     execute: async (params: z.infer<typeof GetStrainInfoSchema>) => {
       const { strain } = params;
       
-      const response = await fetch(`${getCannaAIBaseUrl()}/api/strains?search=${encodeURIComponent(strain)}`, {
+      const response = await fetch(`${getCannaAIBaseUrl()}/api/strains`, {
         headers: getCannaAIHeaders(),
       });
-      
       if (!response.ok) {
-        // Fallback: return general info
+        throw new Error(`CannaAI API error: ${response.status}`);
+      }
+
+      const data = await response.json();
+      const strainInfo = data.strains?.find(
+        (entry: { name: string }) => entry.name.toLowerCase() === strain.trim().toLowerCase()
+      );
+      if (!strainInfo) {
         return {
           success: true,
-          strain: params.strain,
-          info: {
-            type: 'Unknown',
-            flowerTime: '8-10 weeks',
-            optimalTemp: '65-80°F',
-            optimalHumidity: '40-60%',
-            notes: 'Strain not found in database. Using general cannabis growing parameters.'
-          },
+          strain,
+          info: { notes: 'Strain not found in the CannaAI database.' },
           fromDatabase: false
         };
       }
-      
-      const data = await response.json();
-      const strainInfo = data.strains?.[0] || data;
-      
       return {
         success: true,
         strain: strainInfo.name || params.strain,
         info: {
           type: strainInfo.type || 'Hybrid',
           lineage: strainInfo.lineage,
-          flowerTime: strainInfo.flowerTime || '8-10 weeks',
+          flowerTime: typeof strainInfo.floweringTime === 'number'
+            ? `${strainInfo.floweringTime} days` : undefined,
           optimalTemp: strainInfo.optimalConditions?.temperature?.veg ? 
             `${strainInfo.optimalConditions.temperature.veg[0]}-${strainInfo.optimalConditions.temperature.veg[1]}°F` : 
             '70-80°F',
@@ -219,50 +216,36 @@ export const tools = {
    * Track growth progress with photo and notes
    */
   track_growth: {
-    description: 'Log growth progress with photo and notes for tracking over time',
+    description: 'Legacy growth log command. Reports logged: false because no plant is identified.',
     schema: TrackGrowthSchema,
-    execute: async (params: z.infer<typeof TrackGrowthSchema>) => {
-      // Store in CannaAI database
-      const response = await fetch(`${getCannaAIBaseUrl()}/api/plants`, {
-        method: 'POST',
-        headers: getCannaAIHeaders(true),
-        body: JSON.stringify({
-          image: params.image,
-          stage: params.stage,
-          day: params.day,
-          notes: params.notes,
-          timestamp: new Date().toISOString()
-        })
-      });
-      
-      return {
-        success: response.ok,
-        logged: response.ok,
-        day: params.day,
-        stage: params.stage
-      };
-    }
+    execute: async (params: z.infer<typeof TrackGrowthSchema>) => ({
+      success: false,
+      logged: false,
+      day: params.day,
+      stage: params.stage
+    })
+
   },
 
   /**
    * Predict harvest readiness based on trichome development
    */
   predict_harvest: {
-    description: 'Estimate harvest readiness based on trichome photos and flower day',
+    description: 'Estimate harvest timing from the flower day and strain type',
     schema: PredictHarvestSchema,
     execute: async (params: z.infer<typeof PredictHarvestSchema>) => {
-      const { trichomeImage, strain, flowerDay } = params;
+      const { strain, flowerDay } = params;
       
       // Typical flower times by strain type
       const flowerTimes: Record<string, number> = {
         'indica': 56,      // 8 weeks
         'hybrid': 63,      // 9 weeks
-        'sativa': 70,      // 10 weeks
-        'autoflower': 65   // 9-10 weeks from seed
+        'sativa': 70       // 10 weeks
       };
       
-      const estimatedFlowerTime = flowerTimes[strain.toLowerCase().includes('sativa') ? 'sativa' : 
-                                               strain.toLowerCase().includes('indica') ? 'indica' : 'hybrid'];
+      const strainType = strain.toLowerCase();
+      const estimatedFlowerTime = flowerTimes[strainType.includes('sativa') ? 'sativa' :
+                                               strainType.includes('indica') ? 'indica' : 'hybrid'];
       
       const daysRemaining = Math.max(0, estimatedFlowerTime - flowerDay);
       const readiness = flowerDay >= estimatedFlowerTime ? 'ready' : 'not_ready';

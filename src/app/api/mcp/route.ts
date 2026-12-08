@@ -16,7 +16,7 @@
  * Designed to be additive: callers (and the original /api/mcp route) keep
  * working; the new behavior is enabled by the `inputSchema` blocks on every
  * tool plus the freshly-added tools (analyze_plant, get_chat_response,
- * get_health_snapshot, get_metrics, get_version, get_cors_policy).
+ * get_status, get_metrics, get_version, get_cors_policy).
  */
 
 import { NextRequest } from 'next/server';
@@ -72,6 +72,7 @@ type ToolDef = {
   pathArg?: string;
   query?: string[];
   bodyFromArgs?: string[];
+  responseType?: 'text';
 };
 
 const TOOLS: ToolDef[] = [
@@ -93,6 +94,7 @@ const TOOLS: ToolDef[] = [
     description: 'Get Prometheus-format metrics for ops dashboards: build info, uptime, memory, analyze-cache counters, provider detection.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     endpoint: '/api/metrics',
+    responseType: 'text',
   },
   {
     name: 'get_cors_policy',
@@ -108,9 +110,14 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: 'get_plants',
-    description: 'List all plants tracked by CannaAI.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'List a page of plants tracked by CannaAI (default: page 1, 20 plants).',
+    inputSchema: {
+      type: 'object',
+      properties: { page: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1 } },
+      additionalProperties: false,
+    },
     endpoint: '/api/plants',
+    query: ['page', 'limit'],
   },
   {
     name: 'get_plant',
@@ -126,7 +133,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: 'get_sensors',
-    description: 'Get recent sensor readings. Optional roomId/sensorId filter, optional limit (capped server-side at 500).',
+    description: 'Get recent sensor readings by sensorId. roomId is a legacy alias for sensorId. Optional limit (capped server-side at 500).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -141,7 +148,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: 'get_alerts',
-    description: 'Get active alerts (sensor threshold, plant health, system failures).',
+    description: 'Get the latest 20 alerts, including acknowledged alerts.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     endpoint: '/api/alerts',
   },
@@ -161,7 +168,7 @@ const TOOLS: ToolDef[] = [
   // ─── AI actions (require configured provider) ─────────────────────────
   {
     name: 'analyze_plant',
-    description: 'Run AI plant analysis on a photo + strain/symptoms/environment. Returns full structured diagnosis (urgency, healthScore, likely causes, recommendations). Supports an optional imageHash — when the same photo is analyzed repeatedly the result cache returns instantly (X-Cache: HIT).',
+    description: 'Run AI plant analysis on symptoms with optional photo, strain, and environment context. Returns urgency, health score, likely causes, and recommendations.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -182,7 +189,7 @@ const TOOLS: ToolDef[] = [
         observationScope: { type: 'string', enum: ['single-plant', 'multiple-plants', 'crop'] },
         expectedPlantCount: { type: 'integer', minimum: 1, maximum: 100 },
       },
-      required: ['strain', 'leafSymptoms'],
+      required: ['leafSymptoms'],
       additionalProperties: false,
     },
     endpoint: '/api/analyze',
@@ -238,7 +245,8 @@ const TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         name: { type: 'string' },
-        strain: { type: 'string' },
+        strain: { type: 'string', description: 'Name of an existing strain' },
+        strainId: { type: 'string', description: 'ID of an existing strain; takes precedence over strain' },
         growthStage: { type: 'string' },
         roomId: { type: 'string' },
         plantedAt: { type: 'string', description: 'ISO-8601 date string' },
@@ -248,7 +256,7 @@ const TOOLS: ToolDef[] = [
     },
     endpoint: '/api/plants',
     method: 'POST',
-    bodyFromArgs: ['name', 'strain', 'growthStage', 'roomId', 'plantedAt'],
+    bodyFromArgs: ['name', 'strainId'],
   },
   {
     name: 'set_lmstudio_model',
@@ -273,8 +281,8 @@ const TOOLS: ToolDef[] = [
       required: ['alertId'],
       additionalProperties: false,
     },
-    endpoint: '/api/alerts/{alertId}/acknowledge',
-    method: 'POST',
+    endpoint: '/api/alerts/{alertId}',
+    method: 'PUT',
     pathArg: 'alertId',
   },
 ];
@@ -309,7 +317,7 @@ const ERROR_CODES = {
   TOOL_EXECUTION_ERROR: -32002,
 } as const;
 
-async function callUpstream(endpoint: string, options: RequestInit = {}, authHeaders: Record<string, string> = {}): Promise<any> {
+async function callUpstream(endpoint: string, options: RequestInit = {}, authHeaders: Record<string, string> = {}, responseType?: 'text'): Promise<any> {
   const url = `${CANNAAI_URL}${endpoint}`;
   const response = await fetch(url, {
     ...options,
@@ -324,7 +332,7 @@ async function callUpstream(endpoint: string, options: RequestInit = {}, authHea
     e.body = body;
     throw e;
   }
-  return response.json();
+  return responseType === 'text' ? response.text() : response.json();
 }
 
 function buildEndpointPath(tool: ToolDef, args: Record<string, any>): string {
@@ -363,7 +371,7 @@ async function callTool(name: string, args: Record<string, any>, authHeaders: Re
   // Validate args against the tool's inputSchema (lightweight: just check required keys).
   const required = tool.inputSchema.required || [];
   for (const k of required) {
-    if (args[k] === undefined || args[k] === null || args[k] === '') {
+    if (args[k] === undefined || args[k] === null || (args[k] === '' && k !== 'leafSymptoms')) {
       return {
         content: [{ type: 'text', text: JSON.stringify({
           error: `Missing required argument: ${k}`,
@@ -395,21 +403,40 @@ async function callTool(name: string, args: Record<string, any>, authHeaders: Re
       ]);
       result = { all_models: all, vision_models: vision, text_models: text, current };
     } else if (tool.endpoint === '__set_lmstudio_model__') {
-      const { setModel } = await import('@/lib/ai-provider-lmstudio');
       const { type, model } = args;
-      if (!type || !model) throw new Error('Use: {type, model}');
+      if ((type !== 'vision' && type !== 'text') || typeof model !== 'string' || !model.trim()) {
+        throw new Error('type must be vision or text, and model must be a non-empty string');
+      }
+      const { setModel } = await import('@/lib/ai-provider-lmstudio');
       setModel(type, model);
       result = { success: true, message: `Set ${type} to ${model}` };
     } else {
       const path = buildEndpointPath(tool, args);
       const fetchOptions: RequestInit = { method: tool.method || 'GET' };
-      if (tool.method && tool.method !== 'GET' && tool.bodyFromArgs) {
+      if (name === 'acknowledge_alert') {
+        fetchOptions.body = JSON.stringify({ acknowledged: true });
+      } else if (name === 'add_plant') {
+        const body = buildRequestBody(tool, args);
+        if (!body.strainId && typeof args.strain === 'string' && args.strain.trim()) {
+          const requested = args.strain.trim().toLowerCase();
+          const { strains } = await callUpstream('/api/strains', {}, authHeaders);
+          const strain = strains?.find((entry: { name: string }) => entry.name.toLowerCase() === requested);
+          if (!strain) throw new Error('No existing strain matches the supplied name');
+          body.strainId = strain.id;
+        }
+        fetchOptions.body = JSON.stringify({
+          ...body,
+          stage: args.growthStage,
+          locationId: args.roomId,
+          plantedDate: args.plantedAt,
+        });
+      } else if (tool.method && tool.method !== 'GET' && tool.bodyFromArgs) {
         fetchOptions.body = JSON.stringify(buildRequestBody(tool, args));
       }
-      result = await callUpstream(path, fetchOptions, authHeaders);
+      result = await callUpstream(path, fetchOptions, authHeaders, tool.responseType);
     }
 
-    return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+    return { content: [{ type: 'text', text: tool.responseType === 'text' ? result : JSON.stringify(result, null, 2) }] };
   } catch (err: any) {
     return {
       content: [{ type: 'text', text: JSON.stringify({
@@ -434,6 +461,12 @@ export async function POST(request: NextRequest) {
     }), { status: 400 });
   }
 
+  if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
+    return jsonResponse(makeResponse(null, undefined, {
+      code: ERROR_CODES.INVALID_REQUEST,
+      message: 'Expected a JSON-RPC 2.0 request',
+    }), { status: 400 });
+  }
   const { method, params, id } = body;
 
   if (method === 'initialize') {
@@ -444,7 +477,7 @@ export async function POST(request: NextRequest) {
       instructions:
         'CannaAI is a cannabis cultivation AI platform. Use the listed tools to inspect plants, ' +
         'sensor history, AI provider status, build provenance, and metrics; submit sensor readings; ' +
-        'run AI plant analysis on a strain + symptoms; or send a chat message to the CultivAI assistant. ' +
+        'run AI plant analysis on symptoms with optional photo and strain; or send a chat message to the CultivAI assistant. ' +
         'Prefer read-only tools first to ground your advice in current state.',
     }));
   }
@@ -459,7 +492,11 @@ export async function POST(request: NextRequest) {
     }));
   }
 
-  if (method === 'notifications/initialized' || method === 'ping') {
+  if (method === 'notifications/initialized') {
+    return new Response(null, { status: 202 });
+  }
+
+  if (method === 'ping') {
     return jsonResponse(makeResponse(id, {}));
   }
 

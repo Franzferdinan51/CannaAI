@@ -13,14 +13,17 @@ Options:
 
 import sys
 import json
+import os
 import requests
 import argparse
 from pathlib import Path
 from datetime import datetime
 
 # Configuration
-CANNAI_URL = "http://localhost:3000"
-GROW_LOGS_DIR = "/home/duckets/.openclaw/workspace/grow-logs"
+CANNAI_URL = os.environ.get("CANNAAI_API_URL", "http://localhost:3000").rstrip("/")
+GROW_LOGS_DIR = Path(os.environ.get("GROW_LOGS_DIR", "~/.openclaw/workspace/grow-logs")).expanduser()
+API_TOKEN = os.environ.get("CANNAAI_API_TOKEN")
+HEADERS = {"Authorization": f"Bearer {API_TOKEN}"} if API_TOKEN else {}
 AC_INFINITY_LATEST = f"{GROW_LOGS_DIR}/ac-infinity-latest.json"
 
 def extract_ac_infinity_data():
@@ -38,34 +41,17 @@ def extract_ac_infinity_data():
                 "source": "ac_infinity"
             }
     
-    # Fallback: use recent screenshot data
-    screenshots_dir = f"{GROW_LOGS_DIR}/screenshots"
-    if Path(screenshots_dir).exists():
-        screenshots = sorted(Path(screenshots_dir).glob("ac-infinity-*.png"), reverse=True)
-        if screenshots:
-            latest = screenshots[0]
-            print(f"📸 Using latest screenshot: {latest.name}")
-            # TODO: Add OCR extraction here
-            return {
-                "temperature": 75.1,  # Placeholder
-                "humidity": 38.7,
-                "vpd": 1.81,
-                "source": "ac_infinity_screenshot"
-            }
-    
     return None
 
 def send_to_cannai(data, verbose=False):
     """Send sensor data to CannaAI API"""
-    url = f"{CANNAI_URL}/api/grow-monitor/data"
+    url = f"{CANNAI_URL}/api/sensors"
     
     payload = {
-        "environmental": {
-            "temperature": data.get("temperature"),
-            "humidity": data.get("humidity"),
-            "vpd": data.get("vpd"),
-            "co2": data.get("co2"),
-        },
+        "temperature": data.get("temperature"),
+        "humidity": data.get("humidity"),
+        "vpd": data.get("vpd"),
+        "co2": data.get("co2"),
         "roomId": "3x3_tent",
         "source": "openclaw_bridge",
         "timestamp": datetime.now().isoformat()
@@ -75,7 +61,7 @@ def send_to_cannai(data, verbose=False):
         print(f"📤 Sending to CannaAI: {json.dumps(payload, indent=2)}")
     
     try:
-        response = requests.post(url, json=payload, timeout=5)
+        response = requests.post(url, json=payload, headers=HEADERS, timeout=5)
         result = response.json()
         
         if response.status_code == 200:
@@ -83,7 +69,7 @@ def send_to_cannai(data, verbose=False):
             if result.get("alerts"):
                 print(f"⚠️  Alerts generated: {len(result['alerts'])}")
                 for alert in result['alerts']:
-                    print(f"   - {alert['type']}: {alert['value']} ({alert['severity']})")
+                    print(f"   - {alert['type']}: {alert['value']} ({alert['message']})")
             return True
         else:
             print(f"❌ CannaAI error: {result.get('error', 'Unknown error')}")
@@ -94,17 +80,15 @@ def send_to_cannai(data, verbose=False):
 
 def test_connection(verbose=False):
     """Test CannaAI connection"""
-    url = f"{CANNAI_URL}/api/openclaw/status"
+    url = f"{CANNAI_URL}/api/health"
     
     try:
-        response = requests.get(url, timeout=5)
+        response = requests.get(url, headers=HEADERS, timeout=5)
         result = response.json()
         
         if response.status_code == 200:
             print(f"✅ CannaAI connection successful")
             print(f"   Status: {result.get('status', 'unknown')}")
-            print(f"   Rooms: {result.get('rooms', 0)}")
-            print(f"   Plants: {result.get('plants', 0)}")
             return True
         else:
             print(f"❌ CannaAI error: {result.get('error', 'Unknown error')}")
@@ -132,16 +116,9 @@ def main():
     print("📊 Extracting AC Infinity data...")
     data = extract_ac_infinity_data()
     
-    if not data or not data.get('temperature'):
-        print("⚠️  No AC Infinity data found - using test data")
-        # Use test data for demonstration
-        data = {
-            "temperature": 75.1,
-            "humidity": 38.7,
-            "vpd": 1.81,
-            "source": "test_data"
-        }
-    
+    if not data or any(data.get(key) is None for key in ("temperature", "humidity")):
+        sys.exit("No measured temperature and humidity found; no reading submitted.")
+
     print(f"   Temperature: {data.get('temperature')}°F")
     print(f"   Humidity: {data.get('humidity')}% RH")
     print(f"   VPD: {data.get('vpd')} kPa")
