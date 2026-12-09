@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import { useSocketContext } from '../../contexts/SocketContext';
 import {
   Thermometer,
@@ -399,7 +400,7 @@ const SensorDashboard: React.FC<SensorDashboardProps> = ({ className = '', senso
                             next.delete(notification.id);
                             return next;
                           });
-                          console.error('Failed to acknowledge notification:', error);
+                          getLogger().error('failed_to_acknowledge_notification', { error: error instanceof Error ? error.message : 'unknown' });
                           setAlertActionError(error instanceof Error ? error.message : 'Unable to acknowledge this alert.');
                         }
                       }}

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import {
   LineChart,
   Line,
@@ -144,7 +145,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       setInsights(insightsData);
 
     } catch (error) {
-      console.error('Failed to load analytics data:', error);
+      getLogger().error('failed_to_load_analytics_data', { error: error instanceof Error ? error.message : 'unknown' });
       setAnalyticsData(null);
       setPlantGrowthData([]);
       setEnvironmentalData([]);

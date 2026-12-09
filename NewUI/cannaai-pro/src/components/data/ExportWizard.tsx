@@ -4,6 +4,7 @@
  */
 
 import { useState } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -91,10 +92,10 @@ export function ExportWizard({ onClose, onExportComplete }: ExportWizardProps) {
         setExportJobId(data.jobId);
         onExportComplete?.(data.jobId);
       } else {
-        console.error('Export failed:', data.error);
+        getLogger().error('export_failed', { error: typeof data.error === 'string' ? data.error : 'unknown' });
       }
     } catch (error) {
-      console.error('Export error:', error);
+      getLogger().error('export_error', { error: error instanceof Error ? error.message : 'unknown' });
     } finally {
       setIsExporting(false);
     }

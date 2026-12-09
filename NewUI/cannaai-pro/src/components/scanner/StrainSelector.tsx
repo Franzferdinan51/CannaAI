@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import { Search, Sprout, Plus, Info } from 'lucide-react';
 import { api, CustomStrainApiResponse } from '../../lib/api';
 import { Strain } from '../../types/scanner';
@@ -58,7 +59,7 @@ const StrainSelector: React.FC<StrainSelectorProps> = ({ selectedStrain, onStrai
         setStrains([]);
       }
     } catch (error) {
-      console.warn('Failed to fetch strains:', error);
+      getLogger().warn('failed_to_fetch_strains', { error: error instanceof Error ? error.message : 'unknown' });
       setStrains([]);
     }
   };
@@ -111,7 +112,7 @@ const StrainSelector: React.FC<StrainSelectorProps> = ({ selectedStrain, onStrai
         resetCustomForm();
       }
     } catch (error) {
-      console.error('Failed to add custom strain:', error);
+      getLogger().error('failed_to_add_custom_strain', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error('Failed to add custom strain. Please try again.');
     } finally {
       setIsLoading(false);

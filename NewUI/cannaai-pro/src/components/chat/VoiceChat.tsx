@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Mic,
@@ -128,7 +129,7 @@ export function VoiceChat({
 
       updateAudioLevel();
     } catch (error) {
-      console.error('Failed to setup audio monitoring:', error);
+      getLogger().error('failed_to_setup_audio_monitoring', { error: error instanceof Error ? error.message : 'unknown' });
     }
   };
 

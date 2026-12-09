@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import { apiUrl } from '../lib/api';
 import { getChatRequestTimeoutMs } from '../lib/chat-request-timeout';
+import { getLogger } from '../lib/logger-browser';
 
 import {
   ChatMessage,
@@ -367,7 +368,7 @@ export function useChat({ initialConversation, sensorData = {} }: UseChatOptions
       }
 
     } catch (error) {
-      console.error('Failed to load chat data:', error);
+      getLogger().error('failed_to_load_chat_data', { error: error instanceof Error ? error.message : 'unknown' });
     }
   }, [initialConversation]);
 
@@ -376,7 +377,7 @@ export function useChat({ initialConversation, sensorData = {} }: UseChatOptions
     try {
       localStorage.setItem('cannai-chat-conversations', JSON.stringify(conversations));
     } catch (error) {
-      console.error('Failed to save conversations:', error);
+      getLogger().error('failed_to_save_conversations', { error: error instanceof Error ? error.message : 'unknown' });
     }
   }, [conversations]);
 
@@ -385,7 +386,7 @@ export function useChat({ initialConversation, sensorData = {} }: UseChatOptions
     try {
       localStorage.setItem('cannai-chat-settings', JSON.stringify(newSettings));
     } catch (error) {
-      console.error('Failed to save settings:', error);
+      getLogger().error('failed_to_save_settings', { error: error instanceof Error ? error.message : 'unknown' });
     }
   }, []);
 

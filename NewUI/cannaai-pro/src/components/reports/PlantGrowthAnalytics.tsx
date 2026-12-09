@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import {
   LineChart,
   Line,
@@ -149,7 +150,7 @@ export const PlantGrowthAnalytics: React.FC<PlantGrowthAnalyticsProps> = ({
       }
 
     } catch (error) {
-      console.error('Failed to load plant growth data:', error);
+      getLogger().error('failed_to_load_plant_growth_data', { error: error instanceof Error ? error.message : 'unknown' });
       setGrowthData([]);
       setSelectedPlant(null);
     } finally {

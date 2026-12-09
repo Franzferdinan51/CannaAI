@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import {
   LineChart,
   Line,
@@ -115,7 +116,7 @@ const SensorAnalytics: React.FC<SensorAnalyticsProps> = ({
       const data = await Promise.all(sensors.map((sensor) => sensorAPI.getSensorAnalytics(sensor.id, timeframe)));
       setAnalyticsData(data);
     } catch (error) {
-      console.error('Failed to load analytics data:', error);
+      getLogger().error('failed_to_load_analytics_data', { error: error instanceof Error ? error.message : 'unknown' });
       setAnalyticsData([]);
       setLoadError(error instanceof Error ? error.message : 'Failed to load sensor analytics');
     } finally {

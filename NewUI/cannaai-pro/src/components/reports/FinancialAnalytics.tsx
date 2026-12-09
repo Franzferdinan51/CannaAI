@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import {
   LineChart,
   Line,
@@ -143,7 +144,7 @@ export const FinancialAnalytics: React.FC<FinancialAnalyticsProps> = ({
       }
 
     } catch (error) {
-      console.error('Failed to load financial data:', error);
+      getLogger().error('failed_to_load_financial_data', { error: error instanceof Error ? error.message : 'unknown' });
       setFinancialData(null);
       setUnavailableMessage(FINANCIAL_UNAVAILABLE_FALLBACK);
     } finally {

@@ -8,6 +8,7 @@ import {
   Info, AlertCircle, Plus, Minus, Save, Trash2, Download, Grid, List
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { getLogger } from '../../lib/logger-browser';
 import { useSettingsStore } from '../settings/store';
 import toast from 'react-hot-toast';
 import plantsAPI from '../plants/api-client';
@@ -70,7 +71,7 @@ const EnhancedScanner: React.FC = () => {
       if (videoRef.current) videoRef.current.srcObject = stream;
       setCameraActive(true);
     } catch (error) {
-      console.error('Camera access failed:', error);
+      getLogger().error('camera_access_failed', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error('Camera access failed. Check Chrome camera permission and try again.');
     }
   }, []);
@@ -175,7 +176,7 @@ const EnhancedScanner: React.FC = () => {
       setCurrentImage(base64String);
       toast.success('Image uploaded and compressed successfully');
     } catch (error) {
-      console.error('Image processing failed:', error);
+      getLogger().error('image_processing_failed', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error('Failed to process image. Please try another file.');
     }
   };
@@ -277,7 +278,7 @@ const EnhancedScanner: React.FC = () => {
         throw new Error(errorMessage || 'Analysis failed');
       }
     } catch (error: any) {
-      console.error('Analysis failed:', error);
+      getLogger().error('analysis_failed', { error: error instanceof Error ? error.message : 'unknown' });
       setImages(prev => prev.map(img => {
         if (img.id === targetImage.id) {
           return {

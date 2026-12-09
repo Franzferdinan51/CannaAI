@@ -1,4 +1,5 @@
 import React, { Suspense, lazy } from 'react';
+import { getLogger } from './lib/logger-browser';
 import { DialogHost } from './lib/dialogs';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -21,7 +22,7 @@ class ErrorBoundary extends React.Component<
   }
 
   override componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
-    console.error('Error caught by boundary:', error, errorInfo);
+    getLogger().error('error_caught_by_boundary', { error: error instanceof Error ? error.message : 'unknown', componentStackLength: errorInfo.componentStack?.length ?? 0 });
   }
 
   override render() {

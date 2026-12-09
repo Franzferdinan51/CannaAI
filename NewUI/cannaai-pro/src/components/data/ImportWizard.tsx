@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Label } from '@/components/ui/label';
 import { Upload, FileText, CheckCircle, AlertCircle, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getLogger } from '../../lib/logger-browser';
 
 interface ImportWizardProps {
   onClose?: () => void;
@@ -58,10 +59,10 @@ export function ImportWizard({ onClose, onImportComplete }: ImportWizardProps) {
         setFileId(data.importId);
         setStep(2);
       } else {
-        console.error('Upload failed:', data.error);
+        getLogger().error('upload_failed', { error: typeof data.error === 'string' ? data.error : 'unknown' });
       }
     } catch (error) {
-      console.error('Upload error:', error);
+      getLogger().error('upload_error', { error: error instanceof Error ? error.message : 'unknown' });
     } finally {
       setIsUploading(false);
     }
@@ -93,7 +94,7 @@ export function ImportWizard({ onClose, onImportComplete }: ImportWizardProps) {
         setStep(3);
       }
     } catch (error) {
-      console.error('Validation error:', error);
+      getLogger().error('validation_error', { error: error instanceof Error ? error.message : 'unknown' });
     } finally {
       setIsValidating(false);
     }
@@ -124,7 +125,7 @@ export function ImportWizard({ onClose, onImportComplete }: ImportWizardProps) {
       setStep(4);
       onImportComplete?.(data);
     } catch (error) {
-      console.error('Import error:', error);
+      getLogger().error('import_error', { error: error instanceof Error ? error.message : 'unknown' });
     } finally {
       setIsImporting(false);
     }

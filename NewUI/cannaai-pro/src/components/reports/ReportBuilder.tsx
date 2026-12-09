@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import {
   Plus,
   X,
@@ -192,7 +193,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
       const data = await templatesApi.getTemplates();
       setTemplates(data);
     } catch (error) {
-      console.error('Failed to load templates:', error);
+      getLogger().error('failed_to_load_templates', { error: error instanceof Error ? error.message : 'unknown' });
     }
   };
 
@@ -308,7 +309,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
         toast.success('Report saved successfully!');
       }
     } catch (error) {
-      console.error('Failed to save report:', error);
+      getLogger().error('failed_to_save_report', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error('Failed to save report. Please try again.');
     } finally {
       setIsLoading(false);
@@ -344,7 +345,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
         exportUtils.downloadFile(downloadUrl, `report_${report.name}.${extension}`);
       }
     } catch (error) {
-      console.error('Failed to export report:', error);
+      getLogger().error('failed_to_export_report', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error('Failed to export report. Please try again.');
     } finally {
       setIsLoading(false);

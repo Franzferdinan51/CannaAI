@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import { useSocketContext } from '../../contexts/SocketContext';
 import {
   Bell,
@@ -170,7 +171,7 @@ const SensorAlerts: React.FC<SensorAlertsProps> = ({
     try {
       await acknowledgeNotification(alertId);
     } catch (error) {
-      console.error('Failed to acknowledge alert:', error);
+      getLogger().error('failed_to_acknowledge_alert', { error: error instanceof Error ? error.message : 'unknown' });
       setActionError(error instanceof Error ? error.message : 'Unable to acknowledge this alert.');
     }
   };
@@ -188,7 +189,7 @@ const SensorAlerts: React.FC<SensorAlertsProps> = ({
     try {
       await deleteNotification(alertId);
     } catch (error) {
-      console.error('Failed to delete alert:', error);
+      getLogger().error('failed_to_delete_alert', { error: error instanceof Error ? error.message : 'unknown' });
       setActionError(error instanceof Error ? error.message : 'Unable to delete this alert.');
     }
   };

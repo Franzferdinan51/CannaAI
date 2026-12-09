@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { getLogger } from '../lib/logger-browser';
 
 interface SpeechSynthesisOptions {
   voice?: string;
@@ -141,7 +142,7 @@ export function useSpeechSynthesis(defaultOptions: SpeechSynthesisOptions = {}):
     try {
       window.speechSynthesis.speak(utterance);
     } catch (error) {
-      console.error('Failed to speak:', error);
+      getLogger().error('failed_to_speak', { error: error instanceof Error ? error.message : 'unknown' });
       onError?.('Failed to speak');
     }
   }, [isSupported, availableVoices, defaultVoice, defaultRate, defaultPitch, defaultVolume, onStart, onEnd, onError]);

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { getLogger } from '../lib/logger-browser';
 
 interface VoiceRecognitionOptions {
   onResult?: (transcript: string) => void;
@@ -89,7 +90,7 @@ export function useVoiceRecognition(options: VoiceRecognitionOptions = {}): UseV
         };
 
         recognition.onerror = (event: any) => {
-          console.error('Speech recognition error:', event.error);
+          getLogger().error('speech_recognition_error', { error: typeof event.error === 'string' ? event.error : 'unknown' });
           let errorMessage = 'Speech recognition error';
 
           switch (event.error) {
@@ -135,7 +136,7 @@ export function useVoiceRecognition(options: VoiceRecognitionOptions = {}): UseV
       try {
         recognitionRef.current.start();
       } catch (error) {
-        console.error('Failed to start speech recognition:', error);
+        getLogger().error('failed_to_start_speech_recognition', { error: error instanceof Error ? error.message : 'unknown' });
         onError?.('Failed to start speech recognition');
       }
     }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { getLogger } from '../lib/logger-browser';
 
 export function useLocalStorage<T>(
   key: string,
@@ -17,7 +18,7 @@ export function useLocalStorage<T>(
       const item = window.localStorage.getItem(key);
       return item ? JSON.parse(item) : initialValue;
     } catch (error) {
-      console.warn(`Error reading localStorage key "${key}":`, error);
+      getLogger().warn('error_reading_local_storage_key', { key, error: error instanceof Error ? error.message : 'unknown' });
       return initialValue;
     }
   };
@@ -38,7 +39,7 @@ export function useLocalStorage<T>(
         window.localStorage.setItem(key, JSON.stringify(valueToStore));
       }
     } catch (error) {
-      console.warn(`Error setting localStorage key "${key}":`, error);
+      getLogger().warn('error_setting_local_storage_key', { key, error: error instanceof Error ? error.message : 'unknown' });
     }
   };
 
@@ -47,7 +48,7 @@ export function useLocalStorage<T>(
       try {
         setStoredValue(readValue());
       } catch (error) {
-        console.warn(`Error reading localStorage key "${key}":`, error);
+        getLogger().warn('error_reading_local_storage_key', { key, error: error instanceof Error ? error.message : 'unknown' });
       }
     };
 

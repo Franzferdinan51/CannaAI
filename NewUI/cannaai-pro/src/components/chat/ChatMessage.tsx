@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import { confirmDialog } from '@/lib/dialogs';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -167,7 +168,7 @@ export function ChatMessage({
       onCopy?.(message);
       window.setTimeout(() => setCopyStatus('idle'), 1800);
     } catch (error) {
-      console.warn('Unable to copy chat message:', error);
+      getLogger().warn('unable_to_copy_chat_message', { error: error instanceof Error ? error.message : 'unknown' });
       setCopyStatus('failed');
       window.setTimeout(() => setCopyStatus('idle'), 2500);
     }
