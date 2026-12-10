@@ -22,14 +22,21 @@ jest.mock('@/lib/ai-provider-minimax', () => ({
 // jest.fn implementations in this setup, which would leave withRequest
 // returning undefined once the route logs on its happy paths. Same style
 // as tests/unit/analytics-records-route.test.ts.
-jest.mock('@/lib/logger', () => ({
-  withRequest: () => ({
+jest.mock('@/lib/logger', () => {
+  const makeLogger = (): Record<string, unknown> => ({
     debug: jest.fn(),
     info: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),
-  }),
-}));
+    child: () => makeLogger(),
+  });
+  return {
+    withRequest: () => makeLogger(),
+    // ai-provider-lmstudio builds a module-level logger via getLogger();
+    // a plain function for the same clearAllMocks reason as withRequest.
+    getLogger: () => makeLogger(),
+  };
+});
 
 import { GET, POST } from '@/app/api/chat/route';
 

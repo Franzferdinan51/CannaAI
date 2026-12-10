@@ -5,6 +5,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { getLogger } from './logger';
+
+const log = getLogger().child({ tag: '[LMSTUDIO]' });
 
 function isServerlessEnv(): boolean {
   return Boolean(process.env.NETLIFY || process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
@@ -482,6 +485,62 @@ async function tryLoadPinnedModel(pinned: string, apiKeyOverride?: string): Prom
 }
 
 /**
+ * Idle window after the last pinned-vision completion before the pinned
+ * model is unloaded again. Long enough for one grow check's back-to-back
+ * photo analyses to share a single load.
+ */
+const PINNED_VISION_IDLE_UNLOAD_MS = 180000;
+
+let pinnedVisionUnloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Unload the pinned vision model if it is currently loaded. This LM
+ * Studio build gives explicitly loaded models no TTL (its REST load
+ * endpoint rejects a `ttl` field — verified 2026-12-08), so a model
+ * loaded by tryLoadPinnedModel would otherwise sit in memory forever.
+ * Only the pinned model is ever unloaded here; every other loaded
+ * model is left untouched. Best-effort: failures are logged, never
+ * thrown into the analysis path.
+ */
+async function unloadPinnedVisionModel(apiKeyOverride?: string): Promise<void> {
+  const pinned = getConfiguredModel('vision').trim();
+  if (!pinned) return;
+  try {
+    const entries = await fetchNativeCatalogEntries(apiKeyOverride);
+    const entry = entries?.find(e => e.key === pinned || e.key.endsWith(`/${pinned}`));
+    if (!entry?.loaded) return;
+    const baseUrl = cacheBaseUrl || getLMStudioBaseUrl();
+    const response = await fetchWithTimeout(`${baseUrl}/api/v1/models/unload`, {
+      method: 'POST',
+      headers: getHeaders(true, apiKeyOverride),
+      body: JSON.stringify({ instance_id: entry.key }),
+    }, 60000);
+    if (!response.ok) {
+      log.warn('lmstudio.pinned_vision_unload_bad_status', { model: entry.key, status: response.status });
+    }
+  } catch (error) {
+    log.warn('lmstudio.pinned_vision_unload_failed', { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/**
+ * (Re)arm the idle unload for the pinned vision model. Called after
+ * every pinned vision completion; each call resets the window, so the
+ * model stays up while analyses are actively running and is unloaded
+ * PINNED_VISION_IDLE_UNLOAD_MS after the last one finishes — the
+ * JIT-style lifecycle the server gives its own JIT loads.
+ */
+function schedulePinnedVisionUnload(apiKeyOverride?: string): void {
+  if (!getConfiguredModel('vision').trim()) return;
+  if (pinnedVisionUnloadTimer) clearTimeout(pinnedVisionUnloadTimer);
+  pinnedVisionUnloadTimer = setTimeout(() => {
+    pinnedVisionUnloadTimer = null;
+    void unloadPinnedVisionModel(apiKeyOverride);
+  }, PINNED_VISION_IDLE_UNLOAD_MS);
+  pinnedVisionUnloadTimer.unref?.();
+}
+
+/**
  * Vision analysis is pinned by deployment configuration
  * (LM_STUDIO_VISION_MODEL). The pin always wins:
  *
@@ -632,6 +691,7 @@ export async function executeWithLMStudio(
     temperature?: number;
     useVision?: boolean;
     timeout?: number;
+    maxTokens?: number;
     returnMetadata?: boolean;
     apiKey?: string;
   } = {},
@@ -639,6 +699,16 @@ export async function executeWithLMStudio(
   const messageImage = findMessageImage(messages);
   const wantsVision = options.useVision !== false && (Boolean(options.image) || Boolean(messageImage));
   const model = await resolveModel(wantsVision ? 'vision' : 'text', options.model, options.baseUrl, options.apiKey);
+  // True when this call runs on the deployment-pinned vision model
+  // (as opposed to a caller-chosen or fallback model). Only pinned
+  // vision calls take part in the load/unload lifecycle below.
+  const pinnedVisionInUse = wantsVision && model !== '' && model === getConfiguredModel('vision').trim();
+  // A new pinned analysis is starting: cancel any pending idle unload
+  // so the model cannot be pulled from under an in-flight request.
+  if (pinnedVisionInUse && pinnedVisionUnloadTimer) {
+    clearTimeout(pinnedVisionUnloadTimer);
+    pinnedVisionUnloadTimer = null;
+  }
 
   let formattedMessages = messages;
   const normalizedImage = normalizeImageUrl(options.image) || (wantsVision ? messageImage : undefined);
@@ -681,38 +751,54 @@ export async function executeWithLMStudio(
   // (the catalog query in resolveModel has already pinned cacheBaseUrl to
   // it). A caller-supplied baseUrl must not redirect image analysis — or
   // the pinned vision model — to a different server.
-  const endpoint = !wantsVision && options.baseUrl
-    ? getLMStudioBaseUrl(options.baseUrl)
-    : cacheBaseUrl || getLMStudioBaseUrl();
-  const response = await fetch(`${endpoint}/v1/chat/completions`, {
-    method: 'POST',
-    headers: getHeaders(true, options.apiKey),
-    body: JSON.stringify({
-      model,
-      messages: formattedMessages,
-      temperature: options.temperature ?? 0.7,
-      stream: false,
-    }),
-    // Large local vision models (including 35B MoE models) can legitimately
-    // need several minutes on CPU/shared-memory hardware. Keep this bounded,
-    // but do not abort a healthy inference at the two-minute mark.
-    signal: createTimeoutSignal(
-      options.timeout && options.timeout > 0
-        ? options.timeout
-        : parseInt(process.env.LM_STUDIO_TIMEOUT || '300000', 10),
-    ),
-  });
+  try {
+    const endpoint = !wantsVision && options.baseUrl
+      ? getLMStudioBaseUrl(options.baseUrl)
+      : cacheBaseUrl || getLMStudioBaseUrl();
+    const response = await fetch(`${endpoint}/v1/chat/completions`, {
+      method: 'POST',
+      headers: getHeaders(true, options.apiKey),
+      body: JSON.stringify({
+        model,
+        messages: formattedMessages,
+        temperature: options.temperature ?? 0.7,
+        stream: false,
+        // Bound the generation. Without a cap, llama.cpp generates until
+        // the model emits EOS or the context fills; the pinned vision
+        // model can complete its analysis JSON and then keep generating
+        // (observed 2026-12-08: 53K+ tokens and counting), which burns
+        // the entire fetch timeout and loses the analysis. A caller's
+        // maxTokens always wins; vision requests default to a cap sized
+        // for the full analysis JSON with headroom.
+        max_tokens: options.maxTokens ?? (wantsVision ? 16384 : undefined),
+      }),
+      // Large local vision models (including 35B MoE models) can legitimately
+      // need several minutes on CPU/shared-memory hardware. Keep this bounded,
+      // but do not abort a healthy inference at the two-minute mark.
+      signal: createTimeoutSignal(
+        options.timeout && options.timeout > 0
+          ? options.timeout
+          : parseInt(process.env.LM_STUDIO_TIMEOUT || '300000', 10),
+      ),
+    });
 
-  if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`LM Studio error: ${response.status} - ${error}`);
+    if (!response.ok) {
+      const error = await response.text();
+      throw new Error(`LM Studio error: ${response.status} - ${error}`);
+    }
+
+    const data = await response.json();
+    const content = textFromCompletionMessage(data.choices?.[0]?.message);
+    return options.returnMetadata
+      ? { content, result: content, model }
+      : content;
+  } finally {
+    // JIT-style lifecycle for the pinned vision model: it is loaded
+    // on demand (see tryLoadPinnedModel), and because an explicitly
+    // loaded model gets no server-side TTL on this LM Studio build,
+    // the provider schedules its own idle unload after each use.
+    if (pinnedVisionInUse) schedulePinnedVisionUnload(options.apiKey);
   }
-
-  const data = await response.json();
-  const content = textFromCompletionMessage(data.choices?.[0]?.message);
-  return options.returnMetadata
-    ? { content, result: content, model }
-    : content;
 }
 
 export function getConfiguredModels() {
