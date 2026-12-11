@@ -114,7 +114,7 @@ export async function POST(request: NextRequest) {
       meta: {
         timestamp: new Date().toISOString()
       }
-    });
+    }, { status: 201 });
   } catch (error) {
     getLogger().error('notifications_preferences_post_failed', { error: error instanceof Error ? error.message : 'unknown' });
 

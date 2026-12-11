@@ -17,8 +17,10 @@
 // - history GET collects `severity` into meta.filters and forwards
 //   it to getNotificationHistory (the lib call gets type / severity /
 //   startDate / endDate / limit).
-// - templates routes have no try/catch: a prisma or seed failure
-//   rejects the handler instead of returning a 500 JSON body.
+// - templates routes return the {success:false} 500 JSON envelope on
+//   prisma or seed failure (wave 53; previously the handler rejected).
+// - preferences/[id] PUT/DELETE map Prisma's P2025 code (never the
+//   error message text) to 404 (wave 53).
 
 const mockPrisma = {
   notificationPreference: {
@@ -354,7 +356,7 @@ describe('POST /api/notifications/preferences', () => {
     const response = await post({ type: 'plant_health' });
     const body = await response.json();
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(201);
     expect(body.success).toBe(true);
     expect(body.message).toBe('Notification preference created successfully');
     expect(typeof body.meta.timestamp).toBe('string');
@@ -569,9 +571,9 @@ describe('PUT /api/notifications/preferences/[id]', () => {
     expect(data).toEqual({ quietHoursStart: '22:30', quietHoursEnd: '06:45' });
   });
 
-  it('maps a Record-to-update-not-found error to 404', async () => {
+  it('maps a P2025-coded update error to 404', async () => {
     mockPrisma.notificationPreference.update.mockRejectedValue(
-      new Error('Record to update not found.'),
+      Object.assign(new Error('Record to update not found.'), { code: 'P2025' }),
     );
 
     const response = await put({ emailEnabled: true }, 'ghost');
@@ -580,6 +582,18 @@ describe('PUT /api/notifications/preferences/[id]', () => {
     expect(response.status).toBe(404);
     expect(body.success).toBe(false);
     expect(body.error).toBe('Record to update not found.');
+  });
+
+  it('does NOT map a message-only not-found error to 404 (no substring matching)', async () => {
+    mockPrisma.notificationPreference.update.mockRejectedValue(
+      new Error('Record to update not found.'),
+    );
+
+    const response = await put({ emailEnabled: true }, 'ghost');
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body.success).toBe(false);
   });
 
   it('returns 500 JSON for other update failures', async () => {
@@ -616,9 +630,9 @@ describe('DELETE /api/notifications/preferences/[id]', () => {
     });
   });
 
-  it('maps a Record-to-delete-not-found error to 404', async () => {
+  it('maps a P2025-coded delete error to 404', async () => {
     mockPrisma.notificationPreference.delete.mockRejectedValue(
-      new Error('Record to delete not found.'),
+      Object.assign(new Error('Record to delete not found.'), { code: 'P2025' }),
     );
 
     const response = await del('ghost');
@@ -627,6 +641,18 @@ describe('DELETE /api/notifications/preferences/[id]', () => {
     expect(response.status).toBe(404);
     expect(body.success).toBe(false);
     expect(body.error).toBe('Record to delete not found.');
+  });
+
+  it('does NOT map a message-only not-found error to 404 (no substring matching)', async () => {
+    mockPrisma.notificationPreference.delete.mockRejectedValue(
+      new Error('Record to delete not found.'),
+    );
+
+    const response = await del('ghost');
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body.success).toBe(false);
   });
 
   it('returns 500 JSON for other delete failures', async () => {
@@ -669,16 +695,24 @@ describe('GET /api/notifications/templates', () => {
     expect(body).toEqual({ success: true, data: [] });
   });
 
-  it('propagates a prisma failure instead of returning 500 JSON (no try/catch)', async () => {
+  it('returns 500 JSON when the prisma query fails', async () => {
     mockPrisma.notificationTemplate.findMany.mockRejectedValue(new Error('tpl db down'));
 
-    await expect(getTemplates()).rejects.toThrow('tpl db down');
+    const response = await getTemplates();
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ success: false, error: 'tpl db down' });
   });
 
-  it('propagates a seed failure and never queries templates', async () => {
+  it('returns 500 JSON on a seed failure and never queries templates', async () => {
     mockEnsureSeedData.mockRejectedValue(new Error('seed down'));
 
-    await expect(getTemplates()).rejects.toThrow('seed down');
+    const response = await getTemplates();
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ success: false, error: 'seed down' });
     expect(mockPrisma.notificationTemplate.findMany).not.toHaveBeenCalled();
   });
 });
@@ -699,7 +733,7 @@ describe('GET /api/notifications/templates/[id]', () => {
     });
   });
 
-  it('returns 404 with the short Not found wording when missing', async () => {
+  it('returns 404 naming the resource when missing', async () => {
     mockPrisma.notificationTemplate.findUnique.mockResolvedValue(null);
 
     const response = await getTemplateById(
@@ -709,17 +743,19 @@ describe('GET /api/notifications/templates/[id]', () => {
     const body = await response.json();
 
     expect(response.status).toBe(404);
-    expect(body).toEqual({ success: false, error: 'Not found' });
+    expect(body).toEqual({ success: false, error: 'Notification template not found' });
   });
 
-  it('propagates a prisma failure instead of returning 500 JSON (no try/catch)', async () => {
+  it('returns 500 JSON when the prisma lookup fails', async () => {
     mockPrisma.notificationTemplate.findUnique.mockRejectedValue(new Error('tpl lookup down'));
 
-    await expect(
-      getTemplateById(
-        new Request('http://localhost/api/notifications/templates/tpl-1') as any,
-        params('tpl-1'),
-      ),
-    ).rejects.toThrow('tpl lookup down');
+    const response = await getTemplateById(
+      new Request('http://localhost/api/notifications/templates/tpl-1') as any,
+      params('tpl-1'),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ success: false, error: 'tpl lookup down' });
   });
 });
