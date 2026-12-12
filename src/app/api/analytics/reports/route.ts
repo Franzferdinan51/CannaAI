@@ -7,11 +7,31 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type') || 'daily'; // 'daily' or 'monthly'
+    if (type !== 'daily' && type !== 'monthly') {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Invalid report type',
+          message: "type must be 'daily' or 'monthly'",
+        },
+        { status: 400 }
+      );
+    }
     const dateParam = searchParams.get('date');
 
     let reportDate: Date;
     if (dateParam) {
       reportDate = new Date(dateParam);
+      if (Number.isNaN(reportDate.getTime())) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Invalid date parameter',
+            message: 'date must be a valid date',
+          },
+          { status: 400 }
+        );
+      }
     } else {
       reportDate = new Date();
     }
@@ -254,6 +274,16 @@ export async function DELETE(request: Request) {
     }
 
     const reportDate = new Date(date);
+    if (Number.isNaN(reportDate.getTime())) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Invalid date parameter',
+          message: 'date must be a valid date',
+        },
+        { status: 400 }
+      );
+    }
     const startDate = startOfDay(reportDate);
 
     await prisma.dailyReport.delete({
