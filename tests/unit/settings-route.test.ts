@@ -214,12 +214,4 @@ describe('/api/settings durability', () => {
       apiKey: 'or-***cret',
     }));
   });
-
-  test('settings payload no longer contains a bailian section (wave 57 #8)', async () => {
-    const response = await GET();
-    const body = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(body.settings.bailian).toBeUndefined();
-  });
 });

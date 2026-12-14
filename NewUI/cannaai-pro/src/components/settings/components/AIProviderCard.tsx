@@ -23,6 +23,7 @@ import {
   Brain,
   Sprout,
   HardDrive,
+  Plug,
 } from 'lucide-react';
 
 import { useSettingsStore } from '../store';
@@ -41,6 +42,8 @@ const AIProviderCard: React.FC = () => {
     setSelectedProvider,
     updateProviderConfig,
     testProviderConnection,
+    testAllProviders,
+    updateJobModels,
     loadProviderModels,
     validateProviderConfig,
     setActiveTab,
@@ -50,6 +53,19 @@ const AIProviderCard: React.FC = () => {
   const [localConfigs, setLocalConfigs] = useState<Record<string, any>>({});
   const [authState, setAuthState] = useState<Record<string, { running?: boolean; authenticated?: boolean; message?: string }>>({});
   const [configError, setConfigError] = useState('');
+  const [jobModelDraft, setJobModelDraft] = useState({ chatModel: '', visionModel: '', agentModel: '' });
+
+  // Seed the per-job picks from saved settings whenever they change.
+  const savedJobModels = settings?.jobModels;
+  useEffect(() => {
+    if (savedJobModels) {
+      setJobModelDraft({
+        chatModel: savedJobModels.chatModel || '',
+        visionModel: savedJobModels.visionModel || '',
+        agentModel: savedJobModels.agentModel || '',
+      });
+    }
+  }, [savedJobModels?.chatModel, savedJobModels?.visionModel, savedJobModels?.agentModel]);
 
   const providers: Array<{
     id: AIProviderType;
@@ -169,6 +185,17 @@ const AIProviderCard: React.FC = () => {
       needsApiKey: true,
       baseUrl: 'https://ai.gigamind.dev/claude-code',
       docsUrl: 'https://docs.anthropic.com/claude/docs',
+    },
+    {
+      id: 'custom',
+      name: 'Custom endpoint',
+      description: 'Any OpenAI-compatible endpoint',
+      type: 'cloud',
+      icon: <Plug className="w-5 h-5" />,
+      color: 'blue',
+      configPath: 'custom',
+      needsApiKey: true,
+      baseUrl: 'https://example.com/v1',
     },
   ];
 
@@ -395,6 +422,22 @@ const AIProviderCard: React.FC = () => {
           </Select.Root>
         </div>
 
+        {/* Test every configured provider, one at a time (saved configs) */}
+        <div className="flex items-center gap-3 mb-6">
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); void testAllProviders(); }}
+            disabled={isTesting}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-semibold text-white bg-gradient-to-br from-sky-500 to-blue-600 shadow-[0_10px_30px_-10px_rgba(56,189,248,0.7)] hover:brightness-110 disabled:opacity-50 transition-all"
+          >
+            {isTesting ? <Loader2 className="w-4 h-4 animate-spin" /> : <TestTube className="w-4 h-4" />}
+            Test all providers
+          </button>
+          <p className="text-[11px] text-white/35">
+            Runs each saved provider connection test in turn; results persist on each card.
+          </p>
+        </div>
+
         {/* Provider Cards */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {providers.map((provider) => {
@@ -440,7 +483,7 @@ const AIProviderCard: React.FC = () => {
                       {provider.icon}
                     </div>
                     <div>
-                      <h3 className="font-semibold text-white text-[15px]">{provider.name}</h3>
+                      <h3 className="font-semibold text-white text-[15px]">{provider.id === 'custom' ? (config.displayName?.trim() || 'Custom endpoint') : provider.name}</h3>
                       <p className="text-[11px] text-white/40">{provider.type}</p>
                     </div>
                   </div>
@@ -471,6 +514,17 @@ const AIProviderCard: React.FC = () => {
                     </button>
                   )}
                 </div>
+
+                {/* Last connection-test reading (persisted server-side) */}
+                {settings?.providerHealth?.[provider.id] && (
+                  <p className={`mb-4 text-[11px] ${settings.providerHealth[provider.id].status === 'connected' ? 'text-emerald-300/80' : 'text-red-300/80'}`}>
+                    {settings.providerHealth[provider.id].status === 'connected' ? 'Connected' : 'Failed'}
+                    {' · '}{settings.providerHealth[provider.id].latencyMs} ms
+                    {settings.providerHealth[provider.id].modelCount !== undefined ? ` · ${settings.providerHealth[provider.id].modelCount} models` : ''}
+                    {' · tested '}{new Date(settings.providerHealth[provider.id].testedAt).toLocaleString()}
+                    {settings.providerHealth[provider.id].error ? ` · ${settings.providerHealth[provider.id].error}` : ''}
+                  </p>
+                )}
 
                 {/* Configuration Form */}
                 {isSelected && (
@@ -528,6 +582,22 @@ const AIProviderCard: React.FC = () => {
                       </div>
                     )}
 
+                    {/* Display name (custom endpoint only) */}
+                    {provider.id === 'custom' && (
+                      <div>
+                        <label className="block text-[13px] font-semibold text-white/60 mb-2">
+                          Display name
+                        </label>
+                        <input
+                          type="text"
+                          value={config.displayName || ''}
+                          onChange={(e) => handleConfigChange(provider.id, 'displayName', e.target.value)}
+                          placeholder="Custom endpoint"
+                          className="input-glow w-full px-4 py-3 bg-white/[0.04] border border-white/10 rounded-2xl text-white text-sm placeholder:text-white/30 focus:outline-none focus:border-emerald-300/50 transition-colors"
+                        />
+                      </div>
+                    )}
+
                     {/* Base URL */}
                     <div>
                       <label className="block text-[13px] font-semibold text-white/60 mb-2">
@@ -561,18 +631,26 @@ const AIProviderCard: React.FC = () => {
                           Refresh
                         </button>
                       </div>
-                      {provider.id === 'lm-studio' && (
+                      {(provider.id === 'lm-studio' || provider.id === 'custom') && (
                         <>
                           <input
                             type="text"
                             value={config.model || ''}
                             onChange={(e) => handleConfigChange(provider.id, 'model', e.target.value)}
-                            placeholder="Any LM Studio model ID (blank = auto-discover)"
-                            aria-label="LM Studio model ID"
+                            placeholder={provider.id === 'custom' ? 'Any model ID served by this endpoint' : 'Any LM Studio model ID (blank = auto-discover)'}
+                            aria-label={provider.id === 'custom' ? 'Custom endpoint model ID' : 'LM Studio model ID'}
+                            list={`model-options-${provider.id}`}
                             className="input-glow w-full px-4 py-3 mb-2 bg-white/[0.04] border border-white/10 rounded-2xl text-white text-sm placeholder:text-white/30 focus:outline-none focus:border-emerald-300/50 transition-colors"
                           />
+                          <datalist id={`model-options-${provider.id}`}>
+                            {(availableModels[provider.id] || []).map((model) => (
+                              <option key={model.id} value={model.id} />
+                            ))}
+                          </datalist>
                           <p className="mb-2 text-[11px] text-white/40">
-                            Enter the exact model ID from LM Studio, or leave blank to use the first available chat model.
+                            {provider.id === 'custom'
+                              ? 'Enter the exact model ID served by this endpoint, or pick one fetched with Refresh below.'
+                              : 'Enter the exact model ID from LM Studio, or leave blank to use the first available chat model.'}
                           </p>
                         </>
                       )}
@@ -673,6 +751,77 @@ const AIProviderCard: React.FC = () => {
               </motion.div>
             );
           })}
+        </div>
+      </div>
+
+      {/* Per-job model picks (wave 59) */}
+      <div className="glass rounded-3xl p-5 sm:p-6">
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="font-display text-lg font-bold text-white flex items-center gap-2.5 tracking-tight">
+            <Brain className="w-5 h-5 text-emerald-400" />
+            Per-job models
+          </h2>
+          {settings?.aiProvider && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); handleLoadModels(settings.aiProvider); }}
+              className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Refresh {settings.aiProvider} models for suggestions
+            </button>
+          )}
+        </div>
+        <p className="text-white/40 text-sm mb-5">
+          Optional model per job. Leave blank to use the active provider's own model setting.
+          Suggestions come from the active provider ({settings?.aiProvider || 'none selected'}); free text always works.
+        </p>
+        <datalist id="job-model-options">
+          {((settings?.aiProvider && availableModels[settings.aiProvider]) || []).map((model) => (
+            <option key={model.id} value={model.id} />
+          ))}
+        </datalist>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {([
+            ['chatModel', 'Chat model', 'Text chat and chat-style calls'],
+            ['visionModel', 'Vision model', 'Plant photo analysis (LM Studio pin)'],
+            ['agentModel', 'Agent model', 'OpenClaw and Hermes agent calls'],
+          ] as const).map(([field, label, hint]) => (
+            <div key={field}>
+              <label className="block text-[13px] font-semibold text-white/60 mb-2">{label}</label>
+              <input
+                type="text"
+                value={jobModelDraft[field]}
+                onChange={(e) => setJobModelDraft(prev => ({ ...prev, [field]: e.target.value }))}
+                placeholder="Provider default"
+                aria-label={label}
+                list="job-model-options"
+                className="input-glow w-full px-4 py-3 bg-white/[0.04] border border-white/10 rounded-2xl text-white text-sm placeholder:text-white/30 focus:outline-none focus:border-emerald-300/50 transition-colors"
+              />
+              <p className="mt-1.5 text-[11px] text-white/35">{hint}</p>
+            </div>
+          ))}
+        </div>
+        <div className="mt-5 flex flex-wrap items-center gap-4">
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); void updateJobModels(jobModelDraft); }}
+            disabled={isSaving}
+            className="btn-primary-glow inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm disabled:opacity-50"
+          >
+            {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            Save per-job models
+          </button>
+          <p className="text-[12px] text-white/45">
+            Effective vision model:{' '}
+            <span className="font-mono text-white/75">{settings?.effectiveVisionModel?.model || 'none configured'}</span>
+            {' '}(
+            {settings?.effectiveVisionModel?.source === 'settings'
+              ? 'from settings'
+              : settings?.effectiveVisionModel?.source === 'env'
+                ? 'from server env'
+                : 'no pin — LM Studio auto-discovery'})
+          </p>
         </div>
       </div>
 

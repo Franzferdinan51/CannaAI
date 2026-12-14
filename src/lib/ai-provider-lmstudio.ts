@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getLogger } from './logger';
+import { getPersistedJobModels } from './job-models';
 
 const log = getLogger().child({ tag: '[LMSTUDIO]' });
 
@@ -599,6 +600,22 @@ async function resolveModel(type: 'vision' | 'text', explicitModel?: string, con
   if (requested && type === 'text') return requested;
 
   const configured = getConfiguredModel(type).trim();
+
+  if (type === 'vision') {
+    // Wave 59: a settings jobModels.visionModel pick outranks the env pin
+    // (LM_STUDIO_VISION_MODEL -> LM_STUDIO_MODEL) and becomes the pin here,
+    // so every vision caller runs the model /api/health reports. The read
+    // is bounded and cached; when settings has no pick, the env-pin path
+    // below is exactly the pre-wave-59 behavior.
+    try {
+      const settingsVision = (await getPersistedJobModels()).visionModel;
+      if (settingsVision) {
+        return resolvePinnedVisionModel(settingsVision, apiKeyOverride);
+      }
+    } catch {
+      // Fall through to the env pin.
+    }
+  }
 
   if (type === 'vision' && configured) {
     // Deployment pin configured: it decides, callers do not.

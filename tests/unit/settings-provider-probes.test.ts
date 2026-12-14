@@ -18,6 +18,7 @@ const savedSettings = () => ({
   gemini: { apiKey: 'saved-gemini-key', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/', model: 'gemini-2.0-flash-exp' },
   groq: { apiKey: 'saved-groq-key', baseUrl: 'https://api.groq.com/openai/v1', model: '' },
   anthropic: { apiKey: 'saved-anthropic-key', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-3-5-sonnet-20241022' },
+  custom: { displayName: 'Custom endpoint', baseUrl: 'https://custom.example.test/v1', apiKey: 'saved-custom-key', model: 'saved-custom-model' },
 });
 
 function mockFetchOk(payload: any = { data: [{ id: 'test-chat-model' }] }) {
@@ -200,6 +201,59 @@ describe('masked api keys are treated as absent (wave 57 #2)', () => {
 
     expect(result.success).toBe(true);
     expect((fetchMock.mock.calls[0][1] as any).headers.Authorization).toBe('Bearer saved-lm-key');
+  });
+});
+
+describe('custom OpenAI-compatible provider probes (wave 59)', () => {
+  test('getProviderModels lists GET {baseUrl}/models with the saved key', async () => {
+    const fetchMock = mockFetchOk({ data: [{ id: 'custom-model-a' }, { id: 'custom-model-b' }] });
+    const result = await getProviderModels(savedSettings(), 'custom');
+
+    expect(result.success).toBe(true);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://custom.example.test/v1/models');
+    expect((fetchMock.mock.calls[0][1] as any).headers.Authorization).toBe('Bearer ' + 'saved-custom-key');
+    expect(result.models.map((m: any) => m.id)).toEqual(['custom-model-a', 'custom-model-b']);
+    expect(result.models[0]).toEqual(expect.objectContaining({ provider: 'custom' }));
+  });
+
+  test('testAIConnection honors unsaved baseUrl and apiKey overrides', async () => {
+    const fetchMock = mockFetchOk({ data: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }] });
+    const result = await testAIConnection(savedSettings(), 'custom', {
+      baseUrl: 'https://proxy.example.test/custom/v1/',
+      apiKey: 'unsaved-custom-key',
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.details.availableModels).toBe(3);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://proxy.example.test/custom/v1/models');
+    expect((fetchMock.mock.calls[0][1] as any).headers.Authorization).toBe('Bearer ' + 'unsaved-custom-key');
+  });
+
+  test('masked override apiKey falls back to the saved key, never sent masked', async () => {
+    const fetchMock = mockFetchOk({ data: [] });
+    await testAIConnection(savedSettings(), 'custom', { apiKey: 'sk-***1234' });
+
+    expect((fetchMock.mock.calls[0][1] as any).headers.Authorization).toBe('Bearer ' + 'saved-custom-key');
+  });
+
+  test('no apiKey configured still probes (keyless local endpoint)', async () => {
+    const fetchMock = mockFetchOk({ data: [{ id: 'local-model' }] });
+    const settings = savedSettings();
+    settings.custom = { displayName: 'Local', baseUrl: 'http://localhost:9999/v1', apiKey: '', model: '' };
+    const result = await getProviderModels(settings, 'custom');
+
+    expect(result.success).toBe(true);
+    expect((fetchMock.mock.calls[0][1] as any).headers.Authorization).toBeUndefined();
+  });
+
+  test('missing baseUrl fails honestly without fetching', async () => {
+    const fetchMock = mockFetchOk();
+    const settings = savedSettings();
+    settings.custom = { displayName: 'Custom endpoint', baseUrl: '', apiKey: '', model: '' };
+    const result = await testAIConnection(settings, 'custom');
+
+    expect(result.success).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

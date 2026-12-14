@@ -4,6 +4,7 @@ import { executeWithMiniMaxStream } from '@/lib/ai-provider-minimax';
 import { getChatResponseText } from '@/lib/chat-routing';
 import { getLMStudioApiKey } from '@/lib/ai-provider-lmstudio';
 import { hasUsableLMStudioChatModel } from '@/lib/lmstudio-model-catalog';
+import { getPersistedJobModels, resolveChatModel } from '@/lib/job-models';
 import { withRequest } from '@/lib/logger';
 
 // Export configuration for dual-mode compatibility
@@ -201,7 +202,7 @@ export async function POST(request: NextRequest) {
     log.info('chat.request_received');
 
     // Detect available AI providers. detectAvailableProviders itself runs
-    // up to 20 s (LM Studio + OpenClaw + Bailian + MiniMax + OpenRouter
+    // up to 20 s (LM Studio + OpenClaw + MiniMax + OpenRouter
     // probes in parallel), so we use a generous 25 s ceiling. The previous
     // 5 s timeout was shorter than the detection itself, which caused every
     // chat request to fall through to "provider unavailable" even when the
@@ -260,13 +261,21 @@ export async function POST(request: NextRequest) {
         : requestedProvider === 'lmstudio' || detectedProvider === 'lmstudio'
           ? 120000
           : 45000;
+      // Wave 59: a settings chatModel pick is the default model for text
+      // chat when the caller sent none; empty falls back to each
+      // provider's own configured model inside the adapters. Image chat
+      // stays on the vision resolution, not the chat pick.
+      const requestedModel = typeof model === 'string' && model.trim() ? model.trim() : undefined;
+      const chatJobModel = !requestedModel && !image
+        ? resolveChatModel(await getPersistedJobModels()) || undefined
+        : undefined;
       const aiResult = await executeChatWithFallback(contextPrompt, {
         primaryProvider: typeof testProvider === 'string' && testProvider.trim()
           ? testProvider.trim()
           : typeof primaryProvider === 'string' && primaryProvider.trim()
           ? primaryProvider.trim()
           : providerDetection.primary.provider === 'fallback' ? undefined : providerDetection.primary.provider,
-        model: typeof model === 'string' && model.trim() ? model.trim() : undefined,
+        model: requestedModel || chatJobModel,
         baseUrl: typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined,
         image: typeof image === 'string' ? image : undefined,
         timeout: executionTimeout,

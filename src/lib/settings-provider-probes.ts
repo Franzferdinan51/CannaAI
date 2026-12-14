@@ -15,6 +15,7 @@ const PROVIDER_SETTINGS_KEYS: Record<string, string> = {
   grok: 'grok',
   openclaw: 'openclaw',
   hermes: 'hermes',
+  custom: 'custom',
 };
 
 /** A credential is usable only when non-empty and not a masked placeholder. */
@@ -396,6 +397,53 @@ export async function getProviderModels(settings: any, provider: string, configO
           models: []
         };
       }
+    } else if (provider === 'custom') {
+      const cfg = resolveProviderConfig(settings, 'custom', configOverride);
+      // Custom OpenAI-compatible endpoint: GET {baseUrl}/models. The key is
+      // optional (local endpoints often have none); when present it is sent
+      // as a bearer token, and a masked override never reaches the wire
+      // (resolveProviderConfig applies the wave 57 rules).
+      if (!cfg.baseUrl) {
+        return {
+          success: false,
+          message: 'Custom endpoint base URL required',
+          models: []
+        };
+      }
+
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cfg.apiKey ? { 'Authorization': `Bearer ${cfg.apiKey}` } : {})
+        },
+        signal: createTimeoutSignal(10000)
+      });
+
+      if (response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const models = Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : [];
+
+        return {
+          success: true,
+          message: `Found ${models.length} custom endpoint models`,
+          models: models
+            .filter((model: any) => model && typeof model.id === 'string' && model.id)
+            .map((model: any) => ({
+              id: model.id,
+              name: model.name || model.id,
+              provider: 'custom',
+              capabilities: determineCapabilities(model.id),
+              contextLength: model.context_length || 4096
+            }))
+        };
+      } else {
+        return {
+          success: false,
+          message: 'Custom endpoint API error',
+          models: []
+        };
+      }
     } else if (provider === 'anthropic') {
       const cfg = resolveProviderConfig(settings, 'anthropic', configOverride);
       // Get Anthropic Claude models
@@ -699,6 +747,43 @@ export async function testAIConnection(settings: any, provider: string, configOv
         return {
           success: false,
           message: 'Groq connection failed',
+          details: { status: response.status, statusText: response.statusText }
+        };
+      }
+    } else if (provider === 'custom') {
+      const cfg = resolveProviderConfig(settings, 'custom', configOverride);
+      // Test custom OpenAI-compatible endpoint via its model catalog. No
+      // API key is required (local endpoints); a configured key is sent,
+      // and masked/empty overrides fall back to the saved key.
+      if (!cfg.baseUrl) {
+        return {
+          success: false,
+          message: 'Custom endpoint base URL required',
+          details: { error: 'Missing base URL' }
+        };
+      }
+
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cfg.apiKey ? { 'Authorization': `Bearer ${cfg.apiKey}` } : {})
+        },
+        signal: createTimeoutSignal(10000)
+      });
+
+      if (response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const modelList = Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : [];
+        return {
+          success: true,
+          message: 'Custom endpoint connection successful',
+          details: { availableModels: modelList.length }
+        };
+      } else {
+        return {
+          success: false,
+          message: 'Custom endpoint connection failed',
           details: { status: response.status, statusText: response.statusText }
         };
       }

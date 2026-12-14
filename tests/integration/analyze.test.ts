@@ -4,7 +4,6 @@ const mockDetectAvailableProviders = jest.fn();
 const mockExecuteAIWithFallback = jest.fn();
 const mockExecuteWithOpenClaw = jest.fn();
 const mockExecuteWithHermes = jest.fn();
-const mockExecuteWithBailian = jest.fn();
 const mockExecuteWithLMStudio = jest.fn();
 const mockProcessImageForVisionModel = jest.fn();
 const mockGetImageMetadata = jest.fn();
@@ -12,9 +11,13 @@ const mockSharpMetadata = jest.fn();
 const mockSharp = jest.fn(() => ({
   metadata: mockSharpMetadata
 }));
+const mockAutomationFindFirst = jest.fn().mockResolvedValue(null);
 const mockPrisma = {
   plantAnalysis: {
     create: jest.fn()
+  },
+  automationSetting: {
+    findFirst: (...args: unknown[]) => mockAutomationFindFirst(...args)
   }
 };
 
@@ -88,15 +91,12 @@ jest.mock('@/lib/ai-provider-hermes', () => ({
   executeWithHermes: mockExecuteWithHermes,
 }));
 
-jest.mock('@/lib/ai-provider-bailian', () => ({
-  executeWithBailian: mockExecuteWithBailian
-}));
-
 jest.mock('@/lib/ai-provider-lmstudio', () => ({
   executeWithLMStudio: mockExecuteWithLMStudio
 }));
 
 import { POST } from '@/app/api/analyze/route';
+import { resetPersistedJobModelsCache } from '@/lib/job-models';
 import { getExplainabilityFailures } from '../utils/explainability-contract';
 
 function createAnalyzeRequest(body: Record<string, unknown>, ipSuffix: number) {
@@ -213,6 +213,7 @@ describe('/api/analyze integration', () => {
     process.env.BUILD_MODE = 'server';
     process.env.OPENCLAW_MODEL = 'qwen3.5-plus';
     delete process.env.CANNAAI_IMAGE_PROVIDER;
+    mockAutomationFindFirst.mockResolvedValue(null);
 
     mockSharp.mockImplementation(() => ({
       metadata: mockSharpMetadata
@@ -237,11 +238,6 @@ describe('/api/analyze integration', () => {
       success: true,
       provider: 'hermes',
       result: buildStructuredAnalysis(),
-    });
-    mockExecuteWithBailian.mockResolvedValue({
-      success: true,
-      provider: 'bailian',
-      result: buildStructuredAnalysis()
     });
     mockExecuteWithLMStudio.mockResolvedValue(JSON.stringify(buildStructuredAnalysis()));
     mockProcessImageForVisionModel.mockResolvedValue({
@@ -376,6 +372,40 @@ describe('/api/analyze integration', () => {
       })
     );
     expect(mockExecuteWithOpenClaw).not.toHaveBeenCalled();
+  });
+
+  test('settings vision pick wins over the env pin for image analysis (wave 59)', async () => {
+    const priorVision = process.env.LM_STUDIO_VISION_MODEL;
+    process.env.LM_STUDIO_VISION_MODEL = 'env-vision-model';
+    mockAutomationFindFirst.mockResolvedValue({
+      config: { jobModels: { visionModel: 'settings-vision-model' } }
+    });
+    resetPersistedJobModelsCache();
+    mockDetectAvailableProviders.mockResolvedValue(createProviderDetection('openclaw'));
+    mockExecuteWithLMStudio.mockResolvedValue(buildStructuredAnalysis());
+
+    try {
+      const response = await POST(
+        createAnalyzeRequest(
+          {
+            strain: 'Wedding Cake',
+            leafSymptoms: 'White flecks are appearing.',
+            plantImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+          },
+          59
+        )
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockExecuteWithLMStudio).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ model: 'settings-vision-model' })
+      );
+    } finally {
+      if (priorVision === undefined) delete process.env.LM_STUDIO_VISION_MODEL;
+      else process.env.LM_STUDIO_VISION_MODEL = priorVision;
+      resetPersistedJobModelsCache();
+    }
   });
 
   test('fails image requests closed when the pinned LM Studio path fails', async () => {

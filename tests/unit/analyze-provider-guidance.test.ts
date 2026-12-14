@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 describe('analysis provider guidance', () => {
-  test('does not advertise Bailian as the primary provider', async () => {
+  test('does not advertise a removed cloud provider as the primary provider', async () => {
     const source = await import('node:fs/promises');
     const route = await source.readFile('src/app/api/analyze/route.ts', 'utf8');
 

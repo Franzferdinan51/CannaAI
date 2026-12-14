@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { detectAvailableProviders } from '@/lib/ai-provider-detection';
 import { getAnalyzeCache } from '@/lib/analyze-cache';
+import { getPersistedJobModels, resolveVisionModel } from '@/lib/job-models';
 
 // Export configuration for dual-mode compatibility
 // Health reflects the current process and provider state; never freeze it at
@@ -63,12 +64,18 @@ export async function GET() {
     if (detected) {
       const available = (detected.all || []).filter((p: any) => p.isAvailable).map((p: any) => p.provider);
       const unavailable = (detected.all || []).filter((p: any) => !p.isAvailable).map((p: any) => p.provider);
+      // Effective vision pin (wave 59): settings jobModels.visionModel,
+      // then env LM_STUDIO_VISION_MODEL, then env LM_STUDIO_MODEL — the
+      // same resolution the analyze path uses, so the dashboard pill
+      // always shows the model that would actually run.
+      const vision = resolveVisionModel(await getPersistedJobModels());
       health.providers = {
         primary: detected.primary?.provider || null,
         available,
         unavailable,
         count: (detected.all || []).length,
-        visionModel: process.env.LM_STUDIO_VISION_MODEL || process.env.LM_STUDIO_MODEL || '',
+        visionModel: vision.model,
+        visionModelSource: vision.source,
       };
     } else {
       health.providers = { timedOut: true };

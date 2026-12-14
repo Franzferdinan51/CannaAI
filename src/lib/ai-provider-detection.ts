@@ -6,7 +6,6 @@
  */
 
 import { checkOpenClaw, executeWithOpenClaw } from './ai-provider-openclaw';
-import { checkBailian, executeWithBailian } from './ai-provider-bailian';
 import { checkOpenRouter, executeWithOpenRouter } from './ai-provider-openrouter';
 import { executeWithLMStudio, checkLMStudio, getLMStudioApiKey } from './ai-provider-lmstudio';
 import { checkMiniMax, executeWithMiniMax } from './ai-provider-minimax';
@@ -67,7 +66,6 @@ export { checkLMStudio } from './ai-provider-lmstudio';
 export { checkOpenRouter } from './ai-provider-openrouter';
 export { checkMiniMax } from './ai-provider-minimax';
 export { checkOpenClaw } from './ai-provider-openclaw';
-export { checkBailian } from './ai-provider-bailian';
 
 export const isServerless = process.env.NETLIFY || process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME;
 export const isDevelopment = process.env.NODE_ENV === 'development';
@@ -120,12 +118,11 @@ function normalizeProviderName(provider?: string): string | undefined {
  * - hermes   — the operator's Hermes agent server (defaults to
  *   http://127.0.0.1:8642; HERMES_API_URL is the operator's own choice of
  *   where their agent runs, not a third-party API).
- * "Cloud" means third-party hosted APIs: minimax (api.minimax.io),
- * bailian (Alibaba DashScope), and openrouter (openrouter.ai).
+ * "Cloud" means third-party hosted APIs: minimax (api.minimax.io)
+ * and openrouter (openrouter.ai).
  */
 export const CLOUD_AI_PROVIDERS: ReadonlySet<string> = new Set([
   'minimax',
-  'bailian',
   'openrouter',
 ]);
 
@@ -193,8 +190,6 @@ function providerRecommendations(provider: string, isAvailable: boolean): string
       return ['Start LM Studio, enable its local server, and make sure at least one chat model is downloaded or loaded'];
     case 'openclaw':
       return ['Start or reconnect the OpenClaw gateway'];
-    case 'bailian':
-      return ['Configure BAILIAN_API_KEY if Bailian should be used'];
     case 'openrouter':
       return ['Configure OPENROUTER_API_KEY if OpenRouter should be used'];
     case 'minimax':
@@ -284,13 +279,12 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
 
   // Run local / inexpensive probes together. These timeouts are outer safety
   // rails; provider implementations may also abort their own fetch calls.
-  const [lmstudio, openclaw, hermes, bailian, openrouter, minimax] = await Promise.all([
+  const [lmstudio, openclaw, hermes, openrouter, minimax] = await Promise.all([
     runCheck(checkLMStudio(false, options.lmStudioBaseUrl, options.lmStudioApiKey), 10000, 'lmstudio'),
     // OpenClaw's ACP/gateway status check includes a local RPC handshake and
     // can legitimately take longer than an HTTP health probe.
     runCheck(checkOpenClaw(), 20000, 'openclaw'),
     runCheck(checkHermes(), 10000, 'hermes'),
-    cloudAllowed ? runCheck(checkBailian(), 10000, 'bailian') : Promise.resolve(cloudDisabled),
     cloudAllowed ? runCheck(checkOpenRouter(), 20000, 'openrouter') : Promise.resolve(cloudDisabled),
     cloudAllowed ? runCheck(checkMiniMax(), 20000, 'minimax') : Promise.resolve(cloudDisabled),
   ]);
@@ -316,13 +310,6 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
       reason: hermes.isAvailable ? (hermes.r as any)?.reason || 'connected' : (hermes.r as any)?.reason || 'not reachable',
       recommendations: providerRecommendations('hermes', hermes.isAvailable),
       data: hermes.r,
-    },
-    {
-      provider: 'bailian',
-      isAvailable: bailian.isAvailable,
-      reason: bailian.isAvailable ? (bailian.r as any)?.reason || 'connected' : (bailian.r as any)?.reason || 'not configured',
-      recommendations: providerRecommendations('bailian', bailian.isAvailable),
-      data: bailian.r,
     },
     {
       provider: 'openrouter',
@@ -453,12 +440,6 @@ export function getProviderConfig(provider: string) {
         transport: 'acp',
         managedAuth: true,
       };
-    case 'bailian':
-      return {
-        baseUrl: process.env.BAILIAN_BASE_URL || 'https://coding-intl.dashscope.aliyuncs.com/v1',
-        apiKey: process.env.BAILIAN_API_KEY || '',
-        model: process.env.BAILIAN_MODEL || 'qwen-vl-max',
-      };
     case 'openrouter':
       return {
         baseUrl: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
@@ -524,16 +505,6 @@ export async function executeAIWithFallback(
         // shared provider chain uses `image`. Preserve the image during
         // fallback instead of silently sending a text-only request.
         imageBase64: options.image,
-      }),
-    },
-    {
-      name: 'bailian',
-      fn: () => executeWithBailian({
-        prompt,
-        image: options.image,
-        model: options.model,
-        timeoutMs: options.timeout,
-        temperature: options.temperature,
       }),
     },
     {

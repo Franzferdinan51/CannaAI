@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { maskSettings, safeMergeSettings } from '@/lib/settings-security';
+import { isMaskedValue, maskSettings, safeMergeSettings } from '@/lib/settings-security';
+import { normalizeJobModels, resetPersistedJobModelsCache, resolveVisionModel } from '@/lib/job-models';
 import { prisma } from '@/lib/prisma';
 import { getLiveLmStudioStatus } from '@/lib/lmstudio-status';
 import { markUnprobedProviders } from '@/lib/provider-status';
@@ -81,6 +82,18 @@ const defaultSettings = {
     model: process.env.ANTHROPIC_MODEL || 'claude-3-5-sonnet-20241022',
     baseUrl: process.env.ANTHROPIC_BASE_URL || 'https://ai.gigamind.dev/claude-code'
   },
+  custom: {
+    displayName: 'Custom endpoint',
+    baseUrl: '',
+    apiKey: '',
+    model: ''
+  },
+  jobModels: {
+    chatModel: '',
+    visionModel: '',
+    agentModel: ''
+  },
+  providerHealth: {} as Record<string, ProviderHealthEntry>,
   notifications: {
     enabled: true,
     sound: false,
@@ -103,7 +116,56 @@ const PROVIDER_SETTINGS_KEYS: Record<string, string> = {
   grok: 'grok',
   openclaw: 'openclaw',
   hermes: 'hermes',
+  custom: 'custom',
 };
+
+/** Last connection-test reading per provider, persisted in settings (wave 59). */
+interface ProviderHealthEntry {
+  status: 'connected' | 'failed';
+  latencyMs: number;
+  modelCount?: number;
+  testedAt: string;
+  error?: string;
+}
+
+function recordProviderHealth(
+  provider: string,
+  result: { success: boolean; message?: string; details?: Record<string, any> },
+  latencyMs: number,
+): ProviderHealthEntry {
+  const modelCount = typeof result.details?.availableModels === 'number'
+    ? result.details.availableModels
+    : undefined;
+  const entry: ProviderHealthEntry = {
+    status: result.success ? 'connected' : 'failed',
+    latencyMs,
+    ...(modelCount !== undefined ? { modelCount } : {}),
+    testedAt: new Date().toISOString(),
+    ...(!result.success
+      ? { error: String(result.details?.error || result.message || 'Connection test failed') }
+      : {}),
+  };
+  settings.providerHealth = {
+    ...(settings.providerHealth && typeof settings.providerHealth === 'object' ? settings.providerHealth : {}),
+    [provider]: entry,
+  };
+  return entry;
+}
+
+/**
+ * Is a provider configured enough to be worth a connection test?
+ * LM Studio and the managed-auth agents are always probed (their probe
+ * decides); cloud providers need a real key; custom needs a base URL.
+ */
+function isProviderConfigured(provider: string, section: any): boolean {
+  if (provider === 'lm-studio') return true;
+  if (['grok', 'openclaw', 'hermes'].includes(provider)) return true;
+  if (provider === 'custom') {
+    return typeof section?.baseUrl === 'string' && section.baseUrl.trim().length > 0;
+  }
+  const apiKey = typeof section?.apiKey === 'string' ? section.apiKey.trim() : '';
+  return apiKey.length > 0 && !isMaskedValue(apiKey);
+}
 
 let settings: any = { ...defaultSettings };
 let settingsLoaded = false;
@@ -131,9 +193,6 @@ async function loadSettings(): Promise<void> {
     );
     if (stored?.config && typeof stored.config === 'object' && !Array.isArray(stored.config)) {
       settings = safeMergeSettings(defaultSettings, stored.config);
-      // Older stored blobs may still carry the removed bailian section;
-      // drop it so it does not resurrect a dead provider on load.
-      delete settings.bailian;
       if (settings.lmStudio?.model === 'llama-3-8b-instruct') {
         settings.lmStudio.model = '';
       }
@@ -192,7 +251,10 @@ export async function GET() {
     }
     return NextResponse.json({
       success: true,
-      settings: masked
+      settings: masked,
+      // Effective vision pin with its source (wave 59), so the Settings UI
+      // can show "from settings" vs "from server env" without guessing.
+      effectiveVisionModel: resolveVisionModel(settings),
     });
   } catch (error) {
     getLogger().error('settings_get_failed', { error: error instanceof Error ? error.message : 'unknown' });
@@ -255,7 +317,7 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        if (!['lm-studio', 'openrouter', 'openai', 'gemini', 'groq', 'anthropic', 'grok', 'openclaw', 'hermes'].includes(provider)) {
+        if (!['lm-studio', 'openrouter', 'openai', 'gemini', 'groq', 'anthropic', 'grok', 'openclaw', 'hermes', 'custom'].includes(provider)) {
           return NextResponse.json(
             { error: 'Invalid provider' },
             { status: 400 }
@@ -336,12 +398,63 @@ export async function POST(request: NextRequest) {
           );
         }
 
+        const testStartedAt = Date.now();
         const testResult = await testAIConnection(settings, provider, config);
+        const health = recordProviderHealth(provider, testResult, Date.now() - testStartedAt);
+        const healthPersisted = await persistSettings();
         return NextResponse.json({
           success: testResult.success,
           message: testResult.message,
-          details: testResult.details
+          details: testResult.details,
+          health,
+          providerHealth: settings.providerHealth,
+          persistence: healthPersisted ? 'database' : 'memory'
         });
+
+      case 'test_all_providers': {
+        // Sequential, like the serialized saves: one probe at a time so a
+        // test-all never stamps every provider at once. Results persist
+        // into settings.providerHealth in a single write at the end.
+        const results: Record<string, ProviderHealthEntry> = {};
+        for (const provider of Object.keys(PROVIDER_SETTINGS_KEYS)) {
+          const section = settings[PROVIDER_SETTINGS_KEYS[provider]];
+          if (!isProviderConfigured(provider, section)) continue;
+          const startedAt = Date.now();
+          const result = await testAIConnection(settings, provider);
+          results[provider] = recordProviderHealth(provider, result, Date.now() - startedAt);
+        }
+        const testAllPersisted = await persistSettings();
+        return NextResponse.json({
+          success: Object.values(results).every((entry) => entry.status === 'connected'),
+          results,
+          providerHealth: settings.providerHealth,
+          persistence: testAllPersisted ? 'database' : 'memory'
+        });
+      }
+
+      case 'update_job_models': {
+        if (!config || typeof config !== 'object') {
+          return NextResponse.json(
+            { error: 'Missing config' },
+            { status: 400 }
+          );
+        }
+
+        settings.jobModels = normalizeJobModels({
+          ...(settings.jobModels && typeof settings.jobModels === 'object' ? settings.jobModels : {}),
+          ...config,
+        });
+        const jobModelsPersisted = await persistSettings();
+        // Let analyze/health/chat see the new picks immediately.
+        resetPersistedJobModelsCache();
+        return NextResponse.json({
+          success: true,
+          message: 'Per-job model picks updated',
+          jobModels: settings.jobModels,
+          effectiveVisionModel: resolveVisionModel(settings),
+          persistence: jobModelsPersisted ? 'database' : 'memory'
+        });
+      }
 
       case 'get_models':
         // Get models for a specific provider

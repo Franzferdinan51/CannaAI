@@ -41,7 +41,7 @@ const skepticInstruction = [
 /**
  * Detection-backed adapter replacing the old unified-ai executor.
  * Routes through the single provider chain (LM Studio -> OpenClaw ->
- * Hermes -> MiniMax -> Bailian -> OpenRouter).
+ * Hermes -> MiniMax -> OpenRouter).
  */
 const defaultMoaAI = {
   refreshProviderHealth,

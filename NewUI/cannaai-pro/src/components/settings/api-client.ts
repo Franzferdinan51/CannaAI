@@ -95,7 +95,10 @@ class SettingsAPIClient {
         throw new Error(response.data.error || 'Failed to fetch settings');
       }
 
-      return response.data.settings!;
+      return {
+        ...response.data.settings!,
+        effectiveVisionModel: response.data.effectiveVisionModel,
+      };
     } catch (error) {
       getLogger().error('failed_to_fetch_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error fetching settings');
@@ -158,6 +161,44 @@ class SettingsAPIClient {
     } catch (error) {
       getLogger().error('failed_to_test_connection', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error testing connection');
+    }
+  }
+
+  /**
+   * Test every configured provider (server runs the probes sequentially
+   * and persists the per-provider health readings).
+   */
+  async testAllProviders(): Promise<TestConnectionResponse> {
+    try {
+      const response: AxiosResponse<TestConnectionResponse> = await this.api.post('/api/settings', {
+        action: 'test_all_providers',
+      }, { timeout: LOCAL_PROVIDER_TIMEOUT_MS });
+
+      return response.data;
+    } catch (error) {
+      getLogger().error('failed_to_test_all_providers', { error: error instanceof Error ? error.message : 'unknown' });
+      throw error instanceof Error ? error : new Error('Unknown error testing all providers');
+    }
+  }
+
+  /**
+   * Save per-job model picks (chat / vision / agents).
+   */
+  async updateJobModels(jobModels: { chatModel: string; visionModel: string; agentModel: string }): Promise<SettingsAPIResponse> {
+    try {
+      const response: AxiosResponse<SettingsAPIResponse> = await this.api.post('/api/settings', {
+        action: 'update_job_models',
+        config: jobModels,
+      });
+
+      if (!response.data.success) {
+        throw new Error(response.data.error || 'Failed to update per-job model picks');
+      }
+      assertPersisted(response.data, 'Per-job model picks');
+      return response.data;
+    } catch (error) {
+      getLogger().error('failed_to_update_job_models', { error: error instanceof Error ? error.message : 'unknown' });
+      throw error instanceof Error ? error : new Error('Unknown error updating per-job model picks');
     }
   }
 
@@ -343,6 +384,12 @@ class SettingsAPIClient {
       }
       if (updates.hermes) {
         tasks.push(() => this.updateProviderConfig('hermes', updates.hermes!));
+      }
+      if (updates.custom) {
+        tasks.push(() => this.updateProviderConfig('custom', updates.custom!));
+      }
+      if (updates.jobModels) {
+        tasks.push(async () => { await this.updateJobModels(updates.jobModels!); });
       }
 
       for (const task of tasks) {
