@@ -713,14 +713,20 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
 
-      // Non-generative probe: list models instead of spending a completion.
+      // Non-generative probe first: list models instead of spending a
+      // completion. Some configured baseUrls are Claude Code proxies that
+      // implement /messages without exposing /models, so a 404/405 there
+      // means "route not implemented" (inconclusive), not a dead provider —
+      // fall back to the minimal POST /messages probe and judge by it.
+      // Auth failures (401/403) from /models are real failures: no fallback.
+      const headers = {
+        'x-api-key': cfg.apiKey,
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json'
+      };
       const response = await fetch(modelsUrl(cfg.baseUrl), {
         method: 'GET',
-        headers: {
-          'x-api-key': cfg.apiKey,
-          'anthropic-version': '2023-06-01',
-          'Content-Type': 'application/json'
-        },
+        headers,
         signal: createTimeoutSignal(10000)
       });
 
@@ -733,13 +739,45 @@ export async function testAIConnection(settings: any, provider: string, configOv
             note: 'Anthropic uses custom API format (not OpenAI-compatible)'
           }
         };
-      } else {
+      }
+
+      if (response.status === 404 || response.status === 405) {
+        const messagesUrl = `${String(cfg.baseUrl).replace(/\/+$/, '')}/messages`;
+        const fallback = await fetch(messagesUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: cfg.model,
+            max_tokens: 1,
+            messages: [
+              { role: 'user', content: 'Hi' }
+            ]
+          }),
+          signal: createTimeoutSignal(10000)
+        });
+
+        if (fallback.ok) {
+          return {
+            success: true,
+            message: 'Anthropic connection successful',
+            details: {
+              model: cfg.model,
+              note: 'Anthropic uses custom API format (not OpenAI-compatible)'
+            }
+          };
+        }
         return {
           success: false,
           message: 'Anthropic connection failed',
-          details: { status: response.status, statusText: response.statusText }
+          details: { status: fallback.status, statusText: fallback.statusText }
         };
       }
+
+      return {
+        success: false,
+        message: 'Anthropic connection failed',
+        details: { status: response.status, statusText: response.statusText }
+      };
     }
 
     return {

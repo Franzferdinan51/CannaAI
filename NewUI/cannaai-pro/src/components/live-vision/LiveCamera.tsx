@@ -628,8 +628,8 @@ export default function LiveCamera({
             </p>
             <p className="text-sm text-slate-400">
               Open this page over HTTPS (or from localhost) to use the live camera,
-              or use image upload for analysis instead — upload a photo with the
-              image analysis tool and it will be analyzed the same way.
+              or upload a photo on the Plant Analysis page (the Scanner, /scanner)
+              instead — uploaded images are analyzed there.
             </p>
           </CardContent>
         </Card>

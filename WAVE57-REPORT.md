@@ -232,3 +232,73 @@ Verification:
 - `npm run typecheck:source` — green
 - NewUI `npm run typecheck` — green
 - `npx jest` — 103 suites / 844 tests, all passing (unchanged)
+
+## Pass 3
+
+Codex review fixes (SHIP-AFTER-FIXES, two P2 findings) on top of the
+pass 1 and pass 2 commits.
+
+### Fix 1 (P2) — LM Studio models route: saved-key fallback on the URL-override path
+`src/app/api/lmstudio/models/route.ts`: extracted the settings-record
+read from `getRemoteLMStudioConfig` into `loadStoredLMStudioSettings()`
+and hoisted it above the URL-override early return. The URL-override
+branch's fallback chain is now usable request key → stored settings key
+→ env key → helper key (`getLMStudioApiKey()`), matching the no-URL
+branch. Previously a request carrying the configured URL with a
+masked/omitted key probed with only env/helper keys and 401ed despite a
+valid saved key. The lookup stays time-bounded
+(`SETTINGS_LOOKUP_TIMEOUT_MS`), and pass 1's masked-value filtering
+(`usableApiKey`) is applied at every step.
+
+### Fix 2 (P2) — Anthropic test: fall back when /models is unimplemented
+`src/lib/settings-provider-probes.ts` (`testAIConnection`, anthropic
+branch): GET `{baseUrl}/models` remains the primary, free probe. A 404
+or 405 there now means "route not implemented" (the default configured
+baseUrl is a Claude Code proxy that may expose `/messages` without
+`/models`), so the test falls back to the previous minimal POST
+`{baseUrl}/messages` probe (`max_tokens: 1`, tiny prompt) and is judged
+by the fallback result. 401/403 (and any other non-404/405 failure)
+from `/models` is a real failure with no fallback POST.
+
+### Fix 3 (small) — LiveCamera unavailable panel copy
+`NewUI/cannaai-pro/src/components/live-vision/LiveCamera.tsx`: the
+"Live camera unavailable" panel now names the concrete working
+image-analysis entry point — the Plant Analysis page (the Scanner,
+`/scanner`) — instead of image upload in general terms. Verified:
+the `/scanner` route renders `EnhancedScanner`, which accepts image
+upload (`accept="image/*"`, `handleFileUpload`) and analyzes the
+uploaded image. Copy only; no structural changes.
+
+## Tests added (pass 3)
+
+- `tests/unit/lmstudio-models-route.test.ts` (+2 tests, plus a local
+  Prisma mock defaulting to no stored record): URL override with a
+  masked request key and URL override with no request key both carry
+  the saved settings key in the catalog request's `Authorization`
+  header.
+- `tests/unit/settings-provider-probes.test.ts` (+5 tests): anthropic
+  `/models` 200 succeeds with a single GET and no POST; `/models` 404
+  and 405 fall back to POST `/messages` (asserting URL, headers,
+  `max_tokens: 1`, and tiny prompt) and succeed; a failing fallback
+  POST reports failure; `/models` 401 fails with no fallback POST.
+  (The pre-existing anthropic 200 test now also asserts exactly one
+  fetch call.)
+
+## Files touched (pass 3)
+
+- `src/app/api/lmstudio/models/route.ts`
+- `src/lib/settings-provider-probes.ts`
+- `NewUI/cannaai-pro/src/components/live-vision/LiveCamera.tsx`
+- `tests/unit/lmstudio-models-route.test.ts`
+- `tests/unit/settings-provider-probes.test.ts`
+- `WAVE57-REPORT.md` (this file)
+
+## Verification (pass 3)
+
+Baseline before edits: all three typechecks green; `npx jest` —
+103 suites / 844 tests, all passing.
+
+- `npm run typecheck:server` — green
+- `npm run typecheck:source` — green
+- NewUI `npm run typecheck` — green
+- `npx jest` — 103 suites / 851 tests (+7 new), all passing

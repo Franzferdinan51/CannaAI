@@ -1,13 +1,28 @@
 /** @jest-environment node */
 
+const mockFindFirst = jest.fn();
+
+jest.mock('@/lib/prisma', () => ({
+  prisma: {
+    automationSetting: {
+      findFirst: (...args: unknown[]) => mockFindFirst(...args),
+    },
+  },
+}));
+
 import { GET } from '@/app/api/lmstudio/models/route';
 
 describe('/api/lmstudio/models explicit URL probes', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockFindFirst.mockResolvedValue(null);
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  test('does not require Prisma or scan the local filesystem when the endpoint is unavailable', async () => {
+  test('does not scan the local filesystem when the endpoint is unavailable', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('connection refused'));
 
     const result = await GET(new Request(
@@ -22,6 +37,44 @@ describe('/api/lmstudio/models explicit URL probes', () => {
       message: 'LM Studio is not reachable at the configured URL.',
     }));
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  test('uses the saved settings key when a URL override carries a masked key (wave 57 pass 3)', async () => {
+    const savedLmKey = 'saved-lmstudio-key';
+    mockFindFirst.mockResolvedValue({
+      config: { lmStudio: { url: 'http://127.0.0.1:1234', apiKey: savedLmKey } },
+    });
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: [{ id: 'authenticated-model' }] }),
+    } as Response);
+
+    const result = await GET(new Request(
+      'http://localhost/api/lmstudio/models?url=http%3A%2F%2F127.0.0.1%3A1234',
+      { headers: { 'X-LM-Studio-API-Key': 'sk-***1234' } },
+    ) as any);
+
+    expect(result.status).toBe(200);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:1234/api/v1/models');
+    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({ Authorization: `Bearer ${savedLmKey}` });
+  });
+
+  test('uses the saved settings key when a URL override carries no key (wave 57 pass 3)', async () => {
+    const savedLmKey = 'saved-lmstudio-key';
+    mockFindFirst.mockResolvedValue({
+      config: { lmStudio: { url: 'http://127.0.0.1:1234', apiKey: savedLmKey } },
+    });
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: [{ id: 'authenticated-model' }] }),
+    } as Response);
+
+    const result = await GET(new Request(
+      'http://localhost/api/lmstudio/models?url=http%3A%2F%2F127.0.0.1%3A1234',
+    ) as any);
+
+    expect(result.status).toBe(200);
+    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({ Authorization: `Bearer ${savedLmKey}` });
   });
 
   test('preserves native vision capability metadata for Settings', async () => {

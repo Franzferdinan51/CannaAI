@@ -94,6 +94,73 @@ describe('provider probes honor unsaved config overrides (wave 57 #1)', () => {
     expect(init.method).toBe('GET');
     expect(init.body).toBeUndefined();
     expect(init.headers['x-api-key']).toBe('unsaved-anthropic-key');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('anthropic test falls back when /models is unimplemented (wave 57 pass 3)', () => {
+  const anthropicOverride = {
+    apiKey: 'unsaved-anthropic-key',
+    baseUrl: 'https://proxy.example.test/anthropic',
+    model: 'claude-test-model',
+  };
+
+  test('/models 200 succeeds with no POST fallback', async () => {
+    const fetchMock = mockFetchOk({ data: [] });
+    const result = await testAIConnection(savedSettings(), 'anthropic', anthropicOverride);
+
+    expect(result.success).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[0][1] as any).method).toBe('GET');
+  });
+
+  test('/models 404 falls back to POST /messages and its success decides', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch')
+      .mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}) } as Response)
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({}) } as Response);
+    const result = await testAIConnection(savedSettings(), 'anthropic', anthropicOverride);
+
+    expect(result.success).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [fallbackUrl, fallbackInit] = fetchMock.mock.calls[1] as any[];
+    expect(fallbackUrl).toBe('https://proxy.example.test/anthropic/messages');
+    expect(fallbackInit.method).toBe('POST');
+    expect(fallbackInit.headers['x-api-key']).toBe('unsaved-anthropic-key');
+    const body = JSON.parse(fallbackInit.body);
+    expect(body.model).toBe('claude-test-model');
+    expect(body.max_tokens).toBe(1);
+    expect(body.messages).toEqual([{ role: 'user', content: 'Hi' }]);
+  });
+
+  test('/models 405 falls back to POST /messages', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch')
+      .mockResolvedValueOnce({ ok: false, status: 405, json: async () => ({}) } as Response)
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({}) } as Response);
+    const result = await testAIConnection(savedSettings(), 'anthropic', anthropicOverride);
+
+    expect(result.success).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toBe('https://proxy.example.test/anthropic/messages');
+  });
+
+  test('/models 404 with a failing fallback POST reports failure', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch')
+      .mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}) } as Response)
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) } as Response);
+    const result = await testAIConnection(savedSettings(), 'anthropic', anthropicOverride);
+
+    expect(result.success).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  test('/models 401 is a real failure with no fallback POST', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch')
+      .mockResolvedValue({ ok: false, status: 401, json: async () => ({}) } as Response);
+    const result = await testAIConnection(savedSettings(), 'anthropic', anthropicOverride);
+
+    expect(result.success).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[0][1] as any).method).toBe('GET');
   });
 });
 
