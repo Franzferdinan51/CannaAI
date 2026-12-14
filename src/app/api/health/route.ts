@@ -68,6 +68,7 @@ export async function GET() {
         available,
         unavailable,
         count: (detected.all || []).length,
+        visionModel: process.env.LM_STUDIO_VISION_MODEL || process.env.LM_STUDIO_MODEL || '',
       };
     } else {
       health.providers = { timedOut: true };

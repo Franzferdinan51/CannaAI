@@ -76,7 +76,7 @@ interface GrowToday {
 
 interface HealthInfo {
   status?: string;
-  providers?: { primary?: string | null; available?: string[]; unavailable?: string[] };
+  providers?: { primary?: string | null; available?: string[]; unavailable?: string[]; visionModel?: string };
 }
 
 const api = (path: string) => `${API_ORIGIN}${path}`;
@@ -484,7 +484,7 @@ const GrowCommandDashboard: React.FC = () => {
               <div className="flex flex-wrap gap-2">
                 <span className={`pill ${health?.status === 'ok' ? 'pill-live' : 'pill-dim'}`}>{health?.status === 'ok' ? 'Backend healthy' : 'Backend status unknown'}</span>
                 {health?.providers?.primary && <span className="pill pill-dim">Primary: {health.providers.primary}</span>}
-                <span className="pill pill-dim">Vision pinned: ornith-1.5-9b</span>
+                {health?.providers?.visionModel && <span className="pill pill-dim">Vision pinned: {health.providers.visionModel}</span>}
               </div>
               {health?.providers?.available && health.providers.available.length > 0 && (
                 <p className="text-xs text-white/35">Available providers: {health.providers.available.join(', ')}</p>

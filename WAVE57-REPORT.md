@@ -302,3 +302,43 @@ Baseline before edits: all three typechecks green; `npx jest` —
 - `npm run typecheck:source` — green
 - NewUI `npm run typecheck` — green
 - `npx jest` — 103 suites / 851 tests (+7 new), all passing
+
+## Pass 4 — Dashboard "Vision pinned" label reads the live backend value
+
+`GrowCommandDashboard.tsx` rendered a hardcoded
+`Vision pinned: ornith-1.5-9b` pill, which was stale (the backend vision pin
+is `LM_STUDIO_VISION_MODEL`). Fix:
+
+- `src/app/api/health/route.ts`: the success-branch `health.providers`
+  object now also carries
+  `visionModel: process.env.LM_STUDIO_VISION_MODEL || process.env.LM_STUDIO_MODEL || ''`
+  — the same resolution the analyze route uses for the vision pin. The
+  timedOut/error fallbacks are unchanged.
+- `NewUI/cannaai-pro/src/components/dashboard/GrowCommandDashboard.tsx`:
+  `HealthInfo.providers` gained `visionModel?: string`, and the pill now
+  renders `Vision pinned: {health.providers.visionModel}` only when the
+  value is non-empty; when empty/missing no pill renders. No model name is
+  hardcoded in the frontend.
+
+### Tests added (pass 4)
+
+- `tests/unit/health-route.test.ts`: the provider-object assertion now
+  includes `visionModel: ''`, plus a new test asserting the value comes
+  from `LM_STUDIO_VISION_MODEL` when set (env restored afterwards).
+
+### Files touched (pass 4)
+
+- `src/app/api/health/route.ts`
+- `NewUI/cannaai-pro/src/components/dashboard/GrowCommandDashboard.tsx`
+- `tests/unit/health-route.test.ts`
+- `WAVE57-REPORT.md` (this file)
+
+### Verification (pass 4)
+
+Baseline before edits: all three typechecks green; `npx jest` —
+103 suites / 851 tests, all passing.
+
+- `npm run typecheck:server` — green
+- `npm run typecheck:source` — green
+- NewUI `npm run typecheck` — green
+- `npx jest` — 103 suites / 852 tests (+1 new), all passing
