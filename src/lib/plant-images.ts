@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const MAX_PLANT_IMAGE_BYTES = 25 * 1024 * 1024;
@@ -104,6 +104,124 @@ export async function savePlantImage(
     tags: [],
     storageKey,
   };
+}
+
+// Tent camera (Spectron) frames live beside the uploaded plant photos on
+// the Robin plant store: uploads in photos/cannaai, camera frames in
+// photos/pk2, e.g. 2026-12-14-am-spectron.jpg (main/top view) and
+// 2026-12-14-am-spectron-bottom.jpg (under-canopy view). They are read
+// through the same extension/content-type handling as stored plant images
+// rather than a parallel photo store.
+export type TentFrameView = 'main' | 'bottom';
+
+export interface TentFrame {
+  view: TentFrameView;
+  filename: string;
+  capturedAt: string;
+  fileSize: number;
+  contentType: string;
+  width: number;
+  height: number;
+}
+
+export function tentCameraDir(): string {
+  const configured = process.env.CANNAAI_TENT_CAMERA_DIR?.trim();
+  if (configured) return path.resolve(configured);
+  return path.join(path.dirname(plantImageRoot()), 'pk2');
+}
+
+function tentFrameView(filename: string): TentFrameView | null {
+  const lower = filename.toLowerCase();
+  if (/-spectron-bottom\.(jpg|jpeg|png|webp|gif)$/.test(lower)) return 'bottom';
+  if (/-spectron\.(jpg|jpeg|png|webp|gif)$/.test(lower)) return 'main';
+  return null;
+}
+
+async function fileDimensions(filePath: string): Promise<{ width: number; height: number }> {
+  try {
+    const sharp = (await import('sharp')).default;
+    const metadata = await sharp(filePath).metadata();
+    return { width: metadata?.width || 0, height: metadata?.height || 0 };
+  } catch {
+    return { width: 0, height: 0 };
+  }
+}
+
+async function scanTentFrames(): Promise<TentFrame[]> {
+  const root = tentCameraDir();
+  let entries: Array<{ name: string; isFile: () => boolean }>;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const frames: TentFrame[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const view = tentFrameView(entry.name);
+    if (!view) continue;
+    const filePath = path.join(root, entry.name);
+    let info: Awaited<ReturnType<typeof stat>>;
+    try {
+      info = await stat(filePath);
+    } catch {
+      continue;
+    }
+    if (!info.isFile()) continue;
+    const extension = path.extname(entry.name).slice(1).toLowerCase();
+    const dimensions = await fileDimensions(filePath);
+    frames.push({
+      view,
+      filename: entry.name,
+      // Capture time is the file's mtime: the filename only carries the
+      // date and am/pm, not the clock time.
+      capturedAt: info.mtime.toISOString(),
+      fileSize: info.size,
+      contentType: EXTENSION_MIME[extension],
+      width: dimensions.width,
+      height: dimensions.height,
+    });
+  }
+  frames.sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
+  return frames;
+}
+
+export async function listTentFrames(): Promise<Record<TentFrameView, TentFrame | null>> {
+  const newest: Record<TentFrameView, TentFrame | null> = { main: null, bottom: null };
+  for (const frame of await scanTentFrames()) {
+    if (!newest[frame.view]) newest[frame.view] = frame;
+  }
+  return newest;
+}
+
+/** Exact frame named by a bare filename from a metadata response, or null. */
+export async function findTentFrameByFilename(filename: string): Promise<TentFrame | null> {
+  const basename = path.basename(filename);
+  if (!tentFrameView(basename)) return null;
+  const frames = await scanTentFrames();
+  return frames.find((frame) => frame.filename === basename) ?? null;
+}
+
+/** Exact frame whose capture time matches a metadata response's version. */
+export async function findTentFrameByCapturedAt(
+  view: TentFrameView | null,
+  capturedAt: string,
+): Promise<TentFrame | null> {
+  const frames = await scanTentFrames();
+  return frames.find((frame) => frame.capturedAt === capturedAt && (!view || frame.view === view)) ?? null;
+}
+
+export async function readTentFrame(filename: string): Promise<{ buffer: Buffer; contentType: string }> {
+  const root = tentCameraDir();
+  const resolved = path.resolve(root, path.basename(filename));
+  if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+    throw new Error('Invalid tent frame filename.');
+  }
+  const extension = path.extname(resolved).slice(1).toLowerCase();
+  const contentType = EXTENSION_MIME[extension];
+  if (!contentType) throw new Error('Unsupported tent frame type.');
+  return { buffer: await readFile(resolved), contentType };
 }
 
 export function resolvePlantImagePath(storageKey: string): string {

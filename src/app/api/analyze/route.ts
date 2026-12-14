@@ -5,8 +5,6 @@ import { executeAIWithFallback, detectAvailableProviders, getProviderConfig, AIP
 import { executeWithLMStudio } from '@/lib/ai-provider-lmstudio';
 import { executeWithOpenClaw } from '@/lib/ai-provider-openclaw';
 import { executeWithHermes } from '@/lib/ai-provider-hermes';
-import { executeWithBailian } from '@/lib/ai-provider-bailian';
-import { executeWithOpenRouter } from '@/lib/ai-provider-openrouter';
 import { executeWithMiniMax } from '@/lib/ai-provider-minimax';
 import { normalizePlantAnalysisResult } from '@/lib/plant-analysis-report-v2';
 import { JSON_ONLY_RETRY_SUFFIX } from '@/lib/analysis-retry';
@@ -37,6 +35,7 @@ import { z } from 'zod';
 import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { getPersistedLMStudioSettings } from '@/lib/lmstudio-settings';
+import { getPersistedJobModels, resolveAgentModel, resolveAnalyzeChatModel, resolveAnalyzeVisionModel } from '@/lib/job-models';
 
 // Environment detection
 const isStaticExport = process.env.BUILD_MODE === 'static';
@@ -364,9 +363,13 @@ export async function POST(request: NextRequest) {
     const storedLMStudio = !requestedModel || !requestedBaseUrl
       ? await getPersistedLMStudioSettings()
       : {};
-    const effectiveModel = requestedModel || storedLMStudio.model;
     const effectiveBaseUrl = requestedBaseUrl || storedLMStudio.baseUrl;
     const effectiveApiKey = storedLMStudio.apiKey;
+
+    // Per-job model picks (wave 59). The single resolution below
+    // (resolveAnalyzeVisionModel/ChatModel in job-models) feeds both
+    // the adapter call and the result-cache key, so they agree.
+    const storedJobModels = await getPersistedJobModels();
 
     // Temperature conversion logic
     let temperatureCelsius: number | undefined;
@@ -562,6 +565,24 @@ export async function POST(request: NextRequest) {
       urgency
     });
 
+    // Effective LM Studio model for this request, resolved once so the
+    // primary call, the JSON-only retry, the response metadata, and the
+    // cache key all agree. This is the adapter's own precedence
+    // (wave 59 pass 2): settings job pick → env pin → per-request
+    // model → stored lmStudio.model. The resolved value is passed to
+    // the adapter as its caller model; because the adapter applies
+    // settings → env pin before the caller model for vision, execution
+    // and cache identity converge in every combination.
+    const resolvedLMStudioModel: string | undefined = (imageBase64ForAI
+      ? resolveAnalyzeVisionModel(storedJobModels, {
+        requestModel: requestedModel,
+        storedModel: storedLMStudio.model,
+      })
+      : resolveAnalyzeChatModel(storedJobModels, {
+        requestModel: requestedModel,
+        storedModel: storedLMStudio.model,
+      })).model || undefined;
+
     // Result-cache lookup — same image + same inputs in the last 10 minutes
     // returns the prior analysis instantly with cached:true so the UI can
     // show it came from cache. This is the single biggest win for repeat
@@ -571,7 +592,7 @@ export async function POST(request: NextRequest) {
       imageBase64: imageBase64ForAI,
       strain, growthStage, medium, leafSymptoms,
       phLevel, temperature, humidity,
-      model: effectiveModel,
+      model: resolvedLMStudioModel,
       baseUrl: effectiveBaseUrl,
       observationScope,
       expectedPlantCount,
@@ -602,9 +623,7 @@ export async function POST(request: NextRequest) {
           ? { isAvailable: true, provider: 'openclaw', reason: 'OpenClaw Gateway is running' }
           : detectedPrimary.provider === 'hermes'
             ? { isAvailable: true, provider: 'hermes', reason: 'Hermes Agent is available' }
-          : detectedPrimary.provider === 'bailian'
-            ? { isAvailable: true, provider: 'bailian', reason: 'Alibaba Bailian is available' }
-            : detectedPrimary.provider === 'openrouter'
+          : detectedPrimary.provider === 'openrouter'
               ? { isAvailable: true, provider: 'openrouter', reason: 'OpenRouter is available' }
               : detectedPrimary.provider === 'minimax'
                 ? { isAvailable: true, provider: 'minimax', reason: 'MiniMax API is available' }
@@ -670,9 +689,7 @@ export async function POST(request: NextRequest) {
         // Let the LM Studio adapter resolve the configured or currently
         // advertised model. Hard-coding a Qwen id here made healthy local
         // installs using Ornith (or any other model) fail before inference.
-        const lmStudioModel = effectiveModel || (imageBase64ForAI
-          ? process.env.LM_STUDIO_VISION_MODEL || process.env.LM_STUDIO_MODEL
-          : process.env.LM_STUDIO_TEXT_MODEL || process.env.LM_STUDIO_MODEL);
+        const lmStudioModel = resolvedLMStudioModel;
         let lmStudioRaw;
         try {
           lmStudioRaw = await executeWithLMStudio(
@@ -727,7 +744,7 @@ export async function POST(request: NextRequest) {
         aiResult = await executeWithOpenClaw({
           prompt: prompt,
           image: imageBase64ForAI,
-          model: process.env.OPENCLAW_MODEL || 'minimax-portal/MiniMax-M3'
+          model: resolveAgentModel(storedJobModels, process.env.OPENCLAW_MODEL) || 'minimax-portal/MiniMax-M3'
         });
 
         // A gateway can return HTTP success with an empty/unsupported vision
@@ -757,7 +774,7 @@ export async function POST(request: NextRequest) {
         aiResult = await executeWithHermes({
           prompt,
           image: imageBase64ForAI,
-          model: process.env.HERMES_MODEL || undefined,
+          model: resolveAgentModel(storedJobModels, process.env.HERMES_MODEL) || undefined,
         });
 
         if (!aiResult.success || !hasUsableResult(aiResult.result)) {
@@ -783,33 +800,6 @@ export async function POST(request: NextRequest) {
             },
           );
         }
-      } else if (primaryProvider.provider === 'bailian') {
-        // FALLBACK 1: Use Alibaba Qwen directly (Singapore endpoint) - VISION CAPABLE
-        log.info('analyze.provider_bailian', { provider: 'bailian' });
-        aiResult = await executeWithBailian({
-          prompt: prompt,
-          image: imageBase64ForAI,
-          model: process.env.QWEN_MODEL
-        });
-
-        if (!aiResult.success) {
-          log.info('analyze.bailian_failed_fallback', { failedProvider: 'bailian', nextProvider: 'openrouter' });
-          aiResult = await executeWithOpenRouter({
-            prompt: prompt,
-            image: imageBase64ForAI,
-            requireVision: !!imageBase64ForAI
-          });
-
-          if (!aiResult.success) {
-            log.info('analyze.openrouter_failed_fallback', { failedProvider: 'openrouter', nextProvider: 'lmstudio' });
-            aiResult = await executeAIWithFallback(prompt, imageBase64ForAI, {
-              primaryProvider: 'lm-studio',
-              timeout: 90000,
-              maxRetries: 2,
-              requireVision: !!imageBase64ForAI
-            });
-          }
-        }
       } else if (primaryProvider.provider === 'minimax') {
         // PRIMARY: Use MiniMax API directly - VISION CAPABLE
         log.info('analyze.provider_minimax', { provider: 'minimax' });
@@ -832,7 +822,7 @@ export async function POST(request: NextRequest) {
         // FALLBACK 2: Use standard fallback chain (vision-aware)
         log.info('analyze.provider_fallback', { provider: primaryProvider.provider, providerType: typeof primaryProvider.provider });
         aiResult = await executeAIWithFallback(prompt, imageBase64ForAI, {
-          primaryProvider: primaryProvider.provider as 'lm-studio' | 'openrouter' | 'bailian',
+          primaryProvider: primaryProvider.provider as 'lm-studio' | 'openrouter',
           timeout: 90000,
           maxRetries: 2,
           requireVision: !!imageBase64ForAI
@@ -875,9 +865,7 @@ export async function POST(request: NextRequest) {
       // accepting the fallback; a failed or still-unstructured retry
       // keeps the original result untouched.
       if (!analysisResult.analysisMetadata?.parsedFromStructuredJson && usedProvider === 'lmstudio') {
-        const lmStudioModel = effectiveModel || (imageBase64ForAI
-          ? process.env.LM_STUDIO_VISION_MODEL || process.env.LM_STUDIO_MODEL
-          : process.env.LM_STUDIO_TEXT_MODEL || process.env.LM_STUDIO_MODEL);
+        const lmStudioModel = resolvedLMStudioModel;
         try {
           const retryRaw = await executeWithLMStudio(
             [{ role: 'user', content: prompt + JSON_ONLY_RETRY_SUFFIX }],
@@ -1002,7 +990,7 @@ export async function POST(request: NextRequest) {
         analysisId: crypto.randomUUID(),
         processingTime,
         timestamp: new Date().toISOString(),
-        model: effectiveModel || (analysisResult as any)?.analysisMetadata?.model || null,
+        model: resolvedLMStudioModel || (analysisResult as any)?.analysisMetadata?.model || null,
         visionUsed: !!imageBase64ForAI,
         version: '4.0.0-Enhanced-Comprehensive',
         contract: {
@@ -1075,7 +1063,7 @@ export async function POST(request: NextRequest) {
               urgency,
               additionalNotes,
               temperatureUnit,
-              model: effectiveModel,
+              model: resolvedLMStudioModel,
               baseUrl: effectiveBaseUrl,
               observationScope,
               expectedPlantCount

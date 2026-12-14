@@ -4,6 +4,7 @@
  */
 
 import { useState, useEffect } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -36,7 +37,7 @@ export function BackupRestoreWizard({ onClose }: BackupRestoreWizardProps) {
         setBackups(data.backups);
       }
     } catch (error) {
-      console.error('Failed to fetch backups:', error);
+      getLogger().error('failed_to_fetch_backups', { error: error instanceof Error ? error.message : 'unknown' });
     }
   };
 
@@ -58,7 +59,7 @@ export function BackupRestoreWizard({ onClose }: BackupRestoreWizardProps) {
         await fetchBackups();
       }
     } catch (error) {
-      console.error('Backup creation failed:', error);
+      getLogger().error('backup_creation_failed', { error: error instanceof Error ? error.message : 'unknown' });
     } finally {
       setIsCreatingBackup(false);
     }
@@ -85,7 +86,7 @@ export function BackupRestoreWizard({ onClose }: BackupRestoreWizardProps) {
         alert('Restore completed successfully!');
       }
     } catch (error) {
-      console.error('Restore failed:', error);
+      getLogger().error('restore_failed', { error: error instanceof Error ? error.message : 'unknown' });
     } finally {
       setIsRestoring(false);
     }

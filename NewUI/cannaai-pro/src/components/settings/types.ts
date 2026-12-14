@@ -14,6 +14,11 @@ export interface Settings {
   openclaw?: AgentProviderConfig;
   hermes?: AgentProviderConfig;
   anthropic: AnthropicConfig;
+  custom: CustomProviderConfig;
+  jobModels: JobModelsSettings;
+  providerHealth: Record<string, ProviderHealthEntry>;
+  /** Server-computed effective vision pin (wave 59); not stored config. */
+  effectiveVisionModel?: EffectiveVisionModel;
   notifications: NotificationSettings;
   units: UnitSettings;
   system: SystemSettings;
@@ -31,12 +36,14 @@ export type AIProviderType =
   | 'anthropic'
   | 'grok'
   | 'openclaw'
-  | 'hermes';
+  | 'hermes'
+  | 'custom';
 
 export interface AgentProviderConfig {
   apiKey?: string;
   model: string;
   baseUrl: string;
+  transport?: string;
   connected: boolean;
   managedAuth: boolean;
   description?: string;
@@ -89,6 +96,35 @@ export interface AnthropicConfig {
   connected: boolean;
   maxTokens?: number;
   temperature?: number;
+}
+
+export interface CustomProviderConfig {
+  displayName: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  connected?: boolean | null;
+}
+
+/** Per-job model picks (wave 59); empty means provider/env default. */
+export interface JobModelsSettings {
+  chatModel: string;
+  visionModel: string;
+  agentModel: string;
+}
+
+/** Last connection-test reading per provider, persisted server-side (wave 59). */
+export interface ProviderHealthEntry {
+  status: 'connected' | 'failed';
+  latencyMs: number;
+  modelCount?: number;
+  testedAt: string;
+  error?: string;
+}
+
+export interface EffectiveVisionModel {
+  model: string;
+  source: 'settings' | 'env' | 'none';
 }
 
 export interface AIModel {
@@ -247,6 +283,12 @@ export interface SettingsAPIResponse {
   error?: string;
   message?: string;
   recordId?: string;
+  persistence?: 'database' | 'memory' | string;
+  effectiveVisionModel?: EffectiveVisionModel;
+  jobModels?: JobModelsSettings;
+  health?: ProviderHealthEntry;
+  providerHealth?: Record<string, ProviderHealthEntry>;
+  results?: Record<string, ProviderHealthEntry>;
 }
 
 export interface TestConnectionResponse {
@@ -255,6 +297,10 @@ export interface TestConnectionResponse {
   details: Record<string, any>;
   provider?: string;
   models?: AIModel[];
+  health?: ProviderHealthEntry;
+  providerHealth?: Record<string, ProviderHealthEntry>;
+  results?: Record<string, ProviderHealthEntry>;
+  persistence?: 'database' | 'memory' | string;
 }
 
 export interface GetModelsResponse {
@@ -299,6 +345,7 @@ export interface LMStudioSummary {
 // UI State Types
 export interface SettingsUIState {
   isLoading: boolean;
+  isLoadingProviderModels: boolean;
   isLoadingLMStudio: boolean;
   isSaving: boolean;
   isTesting: boolean;

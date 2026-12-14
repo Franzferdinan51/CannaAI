@@ -35,7 +35,7 @@ interface ProviderEntry {
 
 // Normalize the /api/ai/providers merged view into what the panel renders.
 function normalize(p: ProviderEntry) {
-  const healthy = p.healthy ?? p.status === 'available' ?? p.liveDetection?.available ?? false;
+  const healthy = p.healthy ?? (p.status ? p.status === 'available' : undefined) ?? p.liveDetection?.available ?? false;
   const caps = p.capabilities || p.config || {};
   const model = p.model || p.models?.[0]?.id || p.models?.[0]?.name || '';
   // Fall back to the first detected model (e.g. LM Studio's loaded model).
@@ -52,7 +52,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   openclaw: 'OpenClaw',
   hermes: 'Hermes',
   minimax: 'MiniMax',
-  bailian: 'Bailian',
+  custom: 'Custom endpoint',
   openrouter: 'OpenRouter',
 };
 
@@ -234,7 +234,7 @@ export const ProviderStatusPanel: React.FC = () => {
       )}
 
       <p className="mt-4 text-[11px] text-white/30 leading-relaxed">
-        Detection order: LM Studio → OpenClaw → Hermes → MiniMax → Bailian → OpenRouter.
+        Detection order: LM Studio → OpenClaw → Hermes → MiniMax → OpenRouter.
         Vision for LM Studio reflects the loaded model.
       </p>
     </div>

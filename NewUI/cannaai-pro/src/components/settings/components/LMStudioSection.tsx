@@ -353,7 +353,7 @@ const LMStudioSection: React.FC = () => {
           </div>
 
           {/* Models Grid */}
-          <ScrollArea.Root className="h-[600px] rounded-lg">
+          <ScrollArea.Root className="relative h-[600px] rounded-lg">
             <ScrollArea.Viewport className="h-full w-full">
             <div className="space-y-4 pr-4">
               {sortedModels.map((model) => {
@@ -425,6 +425,12 @@ const LMStudioSection: React.FC = () => {
               )}
             </div>
             </ScrollArea.Viewport>
+            <ScrollArea.Scrollbar
+              orientation="vertical"
+              className="flex touch-none select-none p-px transition-colors h-full w-2.5 border-l border-l-transparent"
+            >
+              <ScrollArea.Thumb className="relative flex-1 rounded-full bg-white/20 transition-colors hover:bg-emerald-300/40" />
+            </ScrollArea.Scrollbar>
           </ScrollArea.Root>
         </div>
       )}

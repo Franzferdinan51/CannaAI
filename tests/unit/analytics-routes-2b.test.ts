@@ -261,7 +261,7 @@ describe('GET /api/analytics/reports', () => {
     expect(mockPrisma.sensor.count).toHaveBeenCalledWith({ where: { enabled: true } });
   });
 
-  it('treats any non-daily type as a monthly report (cached path)', async () => {
+  it('treats type=monthly as a monthly report (cached path)', async () => {
     mockPrisma.dailyReport.findUnique.mockResolvedValue(CACHED_REPORT);
 
     const response = await getReports(
@@ -272,6 +272,34 @@ describe('GET /api/analytics/reports', () => {
     expect(response.status).toBe(200);
     expect(body.cached).toBe(true);
     expect(mockPrisma.dailyReport.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an unknown report type with 400 and queries nothing', async () => {
+    const response = await getReports(
+      new Request('http://localhost/api/analytics/reports?type=weekly&date=2026-11-15'),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body).toEqual({
+      success: false,
+      error: 'Invalid report type',
+      message: "type must be 'daily' or 'monthly'",
+    });
+    expect(mockPrisma.dailyReport.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.dailyReport.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid date with 400 and queries nothing', async () => {
+    const response = await getReports(
+      new Request('http://localhost/api/analytics/reports?type=daily&date=not-a-date'),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body.success).toBe(false);
+    expect(body.error).toBe('Invalid date parameter');
+    expect(mockPrisma.dailyReport.findUnique).not.toHaveBeenCalled();
   });
 
   it('reports honest zeros when every source is empty', async () => {
@@ -327,6 +355,18 @@ describe('DELETE /api/analytics/reports', () => {
 
     expect(response.status).toBe(400);
     expect(body).toEqual({ success: false, error: 'Missing required parameter: date' });
+    expect(mockPrisma.dailyReport.delete).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid date with 400 and deletes nothing', async () => {
+    const response = await deleteReport(
+      new Request('http://localhost/api/analytics/reports?date=not-a-date'),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body.success).toBe(false);
+    expect(body.error).toBe('Invalid date parameter');
     expect(mockPrisma.dailyReport.delete).not.toHaveBeenCalled();
   });
 
@@ -432,6 +472,34 @@ describe('GET /api/analytics/reports-optimized', () => {
     expect(metrics.api).toEqual({
       totalRequests: 0, avgResponseTime: 0, totalRequestSize: 0, totalResponseSize: 0,
     });
+  });
+
+  it('rejects an unknown report type with 400 and queries nothing', async () => {
+    const response = await getReportsOpt(
+      new Request('http://localhost/api/analytics/reports-optimized?type=weekly&date=2026-11-28'),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body).toEqual({
+      success: false,
+      error: 'Invalid report type',
+      message: "type must be 'daily' or 'monthly'",
+    });
+    expect(mockPrisma.dailyReport.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.dailyReport.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid date with 400 and queries nothing', async () => {
+    const response = await getReportsOpt(
+      new Request('http://localhost/api/analytics/reports-optimized?date=not-a-date'),
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body.success).toBe(false);
+    expect(body.error).toBe('Invalid date parameter');
+    expect(mockPrisma.dailyReport.findUnique).not.toHaveBeenCalled();
   });
 
   it('returns 500 with its own error wording when a query fails', async () => {

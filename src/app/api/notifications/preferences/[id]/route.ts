@@ -4,6 +4,12 @@ import { getLogger } from '@/lib/logger';
 
 const log = getLogger().child({ tag: '[NOTIFICATIONS-PREFERENCES-ID]' });
 
+// Prisma's record-not-found signal is the stable P2025 error code; the
+// message text varies between Prisma versions, so never substring-match it.
+function isRecordNotFound(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'P2025');
+}
+
 type Params = { params: Promise<{ id: string }> };
 
 export async function GET(request: NextRequest, { params }: Params) {
@@ -97,7 +103,7 @@ export async function PUT(request: NextRequest, { params }: Params) {
         error: error instanceof Error ? error.message : 'Unknown error',
         timestamp: new Date().toISOString()
       },
-      { status: error instanceof Error && error.message.includes('Record to update not found') ? 404 : 500 }
+      { status: isRecordNotFound(error) ? 404 : 500 }
     );
   }
 }
@@ -125,7 +131,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
         error: error instanceof Error ? error.message : 'Unknown error',
         timestamp: new Date().toISOString()
       },
-      { status: error instanceof Error && error.message.includes('Record to delete not found') ? 404 : 500 }
+      { status: isRecordNotFound(error) ? 404 : 500 }
     );
   }
 }

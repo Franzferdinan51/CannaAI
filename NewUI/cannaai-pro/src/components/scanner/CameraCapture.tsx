@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import { Camera, CameraOff, RefreshCw } from 'lucide-react';
 import { checkCameraSupport, getCameraDevices, capturePhotoFromVideo } from '../../lib/scanner-utils';
 
@@ -49,7 +50,7 @@ const CameraCapture: React.FC<CameraCaptureProps> = ({ onPhotoCapture, onError, 
         setSelectedDeviceId(cameraDevices[0].deviceId);
       }
     } catch (error) {
-      console.error('Failed to check camera devices:', error);
+      getLogger().error('failed_to_check_camera_devices', { error: error instanceof Error ? error.message : 'unknown' });
       onError('Failed to access camera devices');
     }
   };
@@ -78,7 +79,7 @@ const CameraCapture: React.FC<CameraCaptureProps> = ({ onPhotoCapture, onError, 
       }
       setIsActive(true);
     } catch (error) {
-      console.error('Camera access failed:', error);
+      getLogger().error('camera_access_failed', { error: error instanceof Error ? error.message : 'unknown' });
       onError('Failed to access camera. Please check permissions.');
     } finally {
       setIsLoading(false);
@@ -109,7 +110,7 @@ const CameraCapture: React.FC<CameraCaptureProps> = ({ onPhotoCapture, onError, 
       onPhotoCapture(capturedPhoto.dataUrl);
       stopCamera();
     } catch (error) {
-      console.error('Failed to capture photo:', error);
+      getLogger().error('failed_to_capture_photo', { error: error instanceof Error ? error.message : 'unknown' });
       onError('Failed to capture photo');
     }
   };

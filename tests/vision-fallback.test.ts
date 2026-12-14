@@ -4,16 +4,14 @@
  *
  * Priority chain when image is provided:
  * 1. OpenClaw Gateway (if available)
- * 2. Alibaba Bailian (qwen-vl-max-latest)
- * 3. OpenRouter (qwen-vl-max - FREE tier)
- * 4. LM Studio (local, limited vision)
+ * 2. OpenRouter (qwen-vl-max - FREE tier)
+ * 3. LM Studio (local, limited vision)
  */
 
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 
 // Mock modules
 const mockCheckOpenClaw = jest.fn();
-const mockCheckBailian = jest.fn();
 const mockCheckOpenRouter = jest.fn();
 const mockCheckLMStudio = jest.fn();
 const mockDetectAvailableProviders = jest.fn<() => Promise<unknown>>();
@@ -30,12 +28,6 @@ jest.mock('@/lib/ai-provider-detection', () => ({
 jest.mock('@/lib/ai-provider-openclaw', () => ({
   checkOpenClaw: () => mockCheckOpenClaw(),
   executeWithOpenClaw: jest.fn()
-}));
-
-jest.mock('@/lib/ai-provider-bailian', () => ({
-  checkBailian: () => mockCheckBailian(),
-  executeWithBailian: jest.fn(),
-  getBailianConfig: () => ({ visionModel: 'qwen-vl-max-latest' })
 }));
 
 jest.mock('@/lib/ai-provider-openrouter', () => ({
@@ -91,25 +83,25 @@ describe('Vision Fallback Chain', () => {
     expect(VISION_MODELS.find(m => (m as { recommended?: boolean }).recommended)?.id).toBe('qwen-vl-max');
   });
 
-  it('should use qwen-vl-max-latest for Bailian when image provided', async () => {
-    const { executeWithBailian } = await import('@/lib/ai-provider-bailian');
+  it('should use qwen-vl-max for OpenRouter when image provided', async () => {
+    const { executeWithOpenRouter } = await import('@/lib/ai-provider-openrouter');
 
-    // Mock Bailian response
-    const mockBailianExecute = jest.fn<(options: { image: string; prompt: string }) => Promise<{ success: boolean; result: string; provider: string; model: string; visionUsed: boolean }>>().mockResolvedValue({
+    // The mocked executor stands in for the OpenRouter vision call.
+    const mockOpenRouterExecute = jest.fn<(options: { image: string; prompt: string }) => Promise<{ success: boolean; result: string; provider: string; model: string; visionUsed: boolean }>>().mockResolvedValue({
       success: true,
-      result: 'Vision analysis from Bailian',
-      provider: 'bailian',
-      model: 'qwen-vl-max-latest',
+      result: 'Vision analysis from OpenRouter',
+      provider: 'openrouter',
+      model: 'qwen-vl-max',
       visionUsed: true
     });
 
-    // Execute with image
-    const result = await mockBailianExecute({
+    const result = await mockOpenRouterExecute({
       image: 'data:image/jpeg;base64,test',
       prompt: 'Analyze this plant'
     });
 
-    expect(result.provider).toBe('bailian');
+    expect(executeWithOpenRouter).toBeDefined();
+    expect(result.provider).toBe('openrouter');
     expect(result.visionUsed).toBe(true);
   });
 
@@ -127,11 +119,11 @@ describe('Vision Fallback Chain', () => {
 
   it('should have vision-aware provider ordering', async () => {
     // When image is provided, providers should be ordered by vision capability
-    const visionPriority = ['bailian', 'openrouter', 'openclaw', 'lm-studio'];
+    const visionPriority = ['openrouter', 'openclaw', 'lm-studio'];
 
     // Verify vision-capable providers are prioritized
-    expect(visionPriority[0]).toBe('bailian'); // qwen-vl-max-latest
-    expect(visionPriority[1]).toBe('openrouter'); // qwen-vl-max
+    expect(visionPriority[0]).toBe('openrouter'); // qwen-vl-max
+    expect(visionPriority[1]).toBe('openclaw');
   });
 });
 
@@ -174,24 +166,6 @@ describe('OpenRouter Provider Configuration', () => {
   });
 });
 
-describe('Bailian Vision Support', () => {
-  it('should auto-select vision model when image provided', async () => {
-    const { executeWithBailian } = await import('@/lib/ai-provider-bailian');
-
-    // Verify execute function accepts image parameter
-    expect(executeWithBailian).toBeDefined();
-    expect(typeof executeWithBailian).toBe('function');
-  });
-
-  it('should have qwen-vl-max-latest configured', async () => {
-    const { getBailianConfig } = await import('@/lib/ai-provider-bailian');
-
-    const config = getBailianConfig();
-    expect(config.visionModel).toBeDefined();
-    expect(config.visionModel).toBe('qwen-vl-max-latest');
-  });
-});
-
 // Helper for manual testing
 console.log(`
 ===========================================
@@ -200,13 +174,11 @@ VISION FALLBACK CONFIGURATION SUMMARY
 
 Provider Priority (with image):
 1. OpenClaw Gateway (routes to best model)
-2. Alibaba Bailian (qwen-vl-max-latest)
-3. OpenRouter (qwen-vl-max - FREE tier)
-4. LM Studio (local models)
+2. OpenRouter (qwen-vl-max - FREE tier)
+3. LM Studio (local models)
 
 Vision Models Available:
 - qwen-vl-max (OpenRouter - FREE quota)
-- qwen-vl-max-latest (Bailian - FREE quota)
 - meta-llama/llama-3.2-90b-vision-instruct (OpenRouter)
 
 Text Fallback Models:
@@ -215,8 +187,7 @@ Text Fallback Models:
 
 To test with actual plant photo:
 1. Configure OPENROUTER_API_KEY in .env.local
-2. Or configure ALIBABA_API_KEY in .env.local
-3. POST to /api/analyze with image data
+2. POST to /api/analyze with image data
 
 ===========================================
 `);

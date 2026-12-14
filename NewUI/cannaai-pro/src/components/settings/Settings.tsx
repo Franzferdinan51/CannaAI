@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 
 import { useSettingsStore } from './store';
+import { getLogger } from '../../lib/logger-browser';
 import { SettingsTab } from './types';
 import AIProviderCard from './components/AIProviderCard';
 import LMStudioSection from './components/LMStudioSection';
@@ -106,7 +107,7 @@ const Settings: React.FC = () => {
     try {
       await saveSettings();
     } catch (error) {
-      console.error('Failed to save settings:', error);
+      getLogger().error('failed_to_save_settings', { error: error instanceof Error ? error.message : 'unknown' });
     }
   };
 
@@ -115,7 +116,7 @@ const Settings: React.FC = () => {
       await resetSettings();
       setShowResetDialog(false);
     } catch (error) {
-      console.error('Failed to reset settings:', error);
+      getLogger().error('failed_to_reset_settings', { error: error instanceof Error ? error.message : 'unknown' });
     }
   };
 
@@ -124,7 +125,7 @@ const Settings: React.FC = () => {
     try {
       await exportSettings(format);
     } catch (error) {
-      console.error('Failed to export settings:', error);
+      getLogger().error('failed_to_export_settings', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error('Failed to export settings');
     }
   };
@@ -137,7 +138,7 @@ const Settings: React.FC = () => {
       setShowImportDialog(false);
       setImportFile(null);
     } catch (error) {
-      console.error('Failed to import settings:', error);
+      getLogger().error('failed_to_import_settings', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error('Failed to import settings');
     }
   };

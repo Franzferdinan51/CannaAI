@@ -1,4 +1,5 @@
 import { PlantAnalysis, AnalysisFormData, ScannerStats, PlantImage, CapturedImage } from '../types/scanner';
+import { getLogger } from './logger-browser';
 
 /**
  * Calculate overall plant health score based on analysis results
@@ -507,7 +508,7 @@ export async function getCameraDevices(): Promise<MediaDeviceInfo[]> {
     const devices = await navigator.mediaDevices.enumerateDevices();
     return devices.filter(device => device.kind === 'videoinput');
   } catch (error) {
-    console.error('Failed to get camera devices:', error);
+    getLogger().error('failed_to_get_camera_devices', { error: error instanceof Error ? error.message : 'unknown' });
     return [];
   }
 }

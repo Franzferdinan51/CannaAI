@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import { useSocketContext } from '../../contexts/SocketContext';
+import { getLogger } from '../../lib/logger-browser';
 
 // Import all sensor components
 import SensorDashboard from './SensorDashboard';
@@ -106,13 +107,13 @@ const Sensors: React.FC<SensorsProps> = ({
         withTimeout(sensorAPI.system.getSystemHealth(), 1500),
         new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
       ]).catch((err) => {
-        console.warn('Failed to load system health:', err);
+        getLogger().warn('failed_to_load_system_health', { error: err instanceof Error ? err.message : 'unknown' });
         return null;
       });
       if (healthData) setSystemHealth(healthData);
 
     } catch (err) {
-      console.error('Failed to load initial data:', err);
+      getLogger().error('failed_to_load_initial_data', { error: err instanceof Error ? err.message : 'unknown' });
       setError('Failed to load sensor data. Please try again.');
     } finally {
       setIsLoading(false);
@@ -140,7 +141,7 @@ const Sensors: React.FC<SensorsProps> = ({
               calibrationPoints: sensor.calibration.calibrationPoints,
             });
           } catch (calErr) {
-            console.error('Failed to save sensor calibration:', calErr);
+            getLogger().error('failed_to_save_sensor_calibration', { error: calErr instanceof Error ? calErr.message : 'unknown' });
             setError('Sensor saved, but its calibration could not be saved.');
           }
         }
@@ -154,7 +155,7 @@ const Sensors: React.FC<SensorsProps> = ({
       setIsCreatingSensor(false);
       setActiveView('dashboard');
     } catch (err) {
-      console.error('Failed to save sensor:', err);
+      getLogger().error('failed_to_save_sensor', { error: err instanceof Error ? err.message : 'unknown' });
       setError('Failed to save sensor configuration.');
     }
   };
@@ -169,7 +170,7 @@ const Sensors: React.FC<SensorsProps> = ({
         setIsCreatingSensor(false);
       }
     } catch (err) {
-      console.error('Failed to delete sensor:', err);
+      getLogger().error('failed_to_delete_sensor', { error: err instanceof Error ? err.message : 'unknown' });
       setError('Failed to delete sensor.');
     }
   };

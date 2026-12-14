@@ -6,11 +6,17 @@
  */
 
 import { checkOpenClaw, executeWithOpenClaw } from './ai-provider-openclaw';
-import { checkBailian, executeWithBailian } from './ai-provider-bailian';
 import { checkOpenRouter, executeWithOpenRouter } from './ai-provider-openrouter';
 import { executeWithLMStudio, checkLMStudio, getLMStudioApiKey } from './ai-provider-lmstudio';
 import { checkMiniMax, executeWithMiniMax } from './ai-provider-minimax';
 import { checkHermes, executeWithHermes } from './ai-provider-hermes';
+import {
+  checkCustom,
+  executeWithCustom,
+  getCustomConfigSync,
+  getPersistedCustomSettings,
+  isCustomActiveProvider,
+} from './ai-provider-custom';
 import { getLogger } from './logger';
 
 const log = getLogger().child({ tag: '[DETECTION]' });
@@ -66,8 +72,8 @@ export type AIExecuteOptions = AIExecutionOptions & {
 export { checkLMStudio } from './ai-provider-lmstudio';
 export { checkOpenRouter } from './ai-provider-openrouter';
 export { checkMiniMax } from './ai-provider-minimax';
+export { checkCustom } from './ai-provider-custom';
 export { checkOpenClaw } from './ai-provider-openclaw';
-export { checkBailian } from './ai-provider-bailian';
 
 export const isServerless = process.env.NETLIFY || process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME;
 export const isDevelopment = process.env.NODE_ENV === 'development';
@@ -120,12 +126,22 @@ function normalizeProviderName(provider?: string): string | undefined {
  * - hermes   — the operator's Hermes agent server (defaults to
  *   http://127.0.0.1:8642; HERMES_API_URL is the operator's own choice of
  *   where their agent runs, not a third-party API).
- * "Cloud" means third-party hosted APIs: minimax (api.minimax.io),
- * bailian (Alibaba DashScope), and openrouter (openrouter.ai).
+ * "Cloud" means third-party hosted APIs: minimax (api.minimax.io)
+ * and openrouter (openrouter.ai).
+ *
+ * The custom provider is the operator's own configured endpoint
+ * (baseUrl chosen in Settings, often a local/self-hosted server), so it
+ * is NOT in the cloud set. But it is gated on explicit selection
+ * (pass 3): it participates — as primary — only when the persisted
+ * active provider is `custom` and it is configured, or when a caller
+ * explicitly requests `primaryProvider: 'custom'` for one call. When
+ * it is not selected it appears in neither the detection chain nor
+ * the execution fallback order at all; with any other provider
+ * active, a failing local call must never send prompts/images to a
+ * configured-but-unselected custom base URL.
  */
 export const CLOUD_AI_PROVIDERS: ReadonlySet<string> = new Set([
   'minimax',
-  'bailian',
   'openrouter',
 ]);
 
@@ -193,14 +209,14 @@ function providerRecommendations(provider: string, isAvailable: boolean): string
       return ['Start LM Studio, enable its local server, and make sure at least one chat model is downloaded or loaded'];
     case 'openclaw':
       return ['Start or reconnect the OpenClaw gateway'];
-    case 'bailian':
-      return ['Configure BAILIAN_API_KEY if Bailian should be used'];
     case 'openrouter':
       return ['Configure OPENROUTER_API_KEY if OpenRouter should be used'];
     case 'minimax':
       return ['Configure MINIMAX_API_KEY if MiniMax should be used'];
     case 'hermes':
       return ['Start Hermes API server with `hermes gateway` or configure the legacy Hermes proxy'];
+    case 'custom':
+      return ['Set the custom endpoint base URL in Settings → AI Configuration'];
     default:
       return [];
   }
@@ -225,6 +241,36 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
   };
 
   if (options.fastLocal) {
+    // A persisted `custom` selection outranks the local-first shortcut:
+    // when the owner set the custom endpoint active and it is
+    // configured, it is the primary before any local probe runs. When
+    // it is not selected (or not configured) this is exactly a no-op.
+    const persistedCustom = await getPersistedCustomSettings();
+    if (isCustomActiveProvider(persistedCustom.activeProvider) && persistedCustom.baseUrl) {
+      const primary = {
+        provider: 'custom',
+        isAvailable: true,
+        reason: 'Custom endpoint is the selected active provider',
+        recommendations: [],
+        data: {
+          isAvailable: true,
+          provider: 'custom',
+          reason: 'Custom endpoint configured',
+          config: {
+            baseUrl: persistedCustom.baseUrl,
+            apiKey: persistedCustom.apiKey,
+            model: persistedCustom.model,
+          },
+        },
+      };
+      return {
+        primary,
+        fallback: [],
+        all: [primary],
+        recommendations: [],
+      };
+    }
+
     const local = await runCheck(
       checkLMStudio(true, options.lmStudioBaseUrl, options.lmStudioApiKey),
       // The catalog probe walks up to two endpoints x two paths with its
@@ -282,15 +328,25 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
   const cloudAllowed = isCloudAIAllowed();
   const cloudDisabled = { r: false as any, isAvailable: false };
 
+  // Custom selection gate (pass 3): unselected custom must not appear
+  // in the detection chain at all. The persisted read is cached, so
+  // this costs nothing beyond the probe checkCustom already performs.
+  const persistedCustom = await getPersistedCustomSettings();
+  const customSelected = isCustomActiveProvider(persistedCustom.activeProvider);
+
   // Run local / inexpensive probes together. These timeouts are outer safety
   // rails; provider implementations may also abort their own fetch calls.
-  const [lmstudio, openclaw, hermes, bailian, openrouter, minimax] = await Promise.all([
+  const [lmstudio, openclaw, hermes, custom, openrouter, minimax] = await Promise.all([
     runCheck(checkLMStudio(false, options.lmStudioBaseUrl, options.lmStudioApiKey), 10000, 'lmstudio'),
     // OpenClaw's ACP/gateway status check includes a local RPC handshake and
     // can legitimately take longer than an HTTP health probe.
     runCheck(checkOpenClaw(), 20000, 'openclaw'),
     runCheck(checkHermes(), 10000, 'hermes'),
-    cloudAllowed ? runCheck(checkBailian(), 10000, 'bailian') : Promise.resolve(cloudDisabled),
+    // Custom availability is configuration-only (baseUrl set in the
+    // persisted settings), so this probe is a bounded settings read.
+    // It only runs when custom is the selected provider; otherwise
+    // custom is not even probed (pass 3 gate).
+    customSelected ? runCheck(checkCustom(), 10000, 'custom') : Promise.resolve(cloudDisabled),
     cloudAllowed ? runCheck(checkOpenRouter(), 20000, 'openrouter') : Promise.resolve(cloudDisabled),
     cloudAllowed ? runCheck(checkMiniMax(), 20000, 'minimax') : Promise.resolve(cloudDisabled),
   ]);
@@ -318,11 +374,11 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
       data: hermes.r,
     },
     {
-      provider: 'bailian',
-      isAvailable: bailian.isAvailable,
-      reason: bailian.isAvailable ? (bailian.r as any)?.reason || 'connected' : (bailian.r as any)?.reason || 'not configured',
-      recommendations: providerRecommendations('bailian', bailian.isAvailable),
-      data: bailian.r,
+      provider: 'custom',
+      isAvailable: custom.isAvailable,
+      reason: custom.isAvailable ? (custom.r as any)?.reason || 'configured' : (custom.r as any)?.reason || 'not configured',
+      recommendations: providerRecommendations('custom', custom.isAvailable),
+      data: custom.r,
     },
     {
       provider: 'openrouter',
@@ -340,11 +396,29 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
     },
   ];
 
+  // Custom selection gate (pass 3): when custom is not the selected
+  // provider it is removed from the reported chain entirely — not a
+  // primary, not a fallback, not a status entry. When the owner set
+  // the custom endpoint as the active provider and it is configured,
+  // it stays and is promoted to primary ahead of the local-first
+  // order. (An explicitly requested `primaryProvider: 'custom'` is an
+  // execution-path concern; detection has no such option.)
+  const gatedResults = customSelected
+    ? results
+    : results.filter(result => result.provider !== 'custom');
+  if (customSelected) {
+    const customIndex = gatedResults.findIndex(result => result.provider === 'custom');
+    if (customIndex > 0 && gatedResults[customIndex].isAvailable) {
+      const [preferred] = gatedResults.splice(customIndex, 1);
+      gatedResults.unshift(preferred);
+    }
+  }
+
   // Local-only lock: prune cloud providers from the reported set entirely,
   // so no status surface or fallback list can offer them while locked.
   const effectiveResults = cloudAllowed
-    ? results
-    : results.filter(result => isLocalProvider(result.provider));
+    ? gatedResults
+    : gatedResults.filter(result => isLocalProvider(result.provider));
   if (!cloudAllowed) {
     log.info('detection.cloud_providers_pruned', { reason: 'local_only_lock' });
   }
@@ -453,12 +527,6 @@ export function getProviderConfig(provider: string) {
         transport: 'acp',
         managedAuth: true,
       };
-    case 'bailian':
-      return {
-        baseUrl: process.env.BAILIAN_BASE_URL || 'https://coding-intl.dashscope.aliyuncs.com/v1',
-        apiKey: process.env.BAILIAN_API_KEY || '',
-        model: process.env.BAILIAN_MODEL || 'qwen-vl-max',
-      };
     case 'openrouter':
       return {
         baseUrl: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
@@ -472,6 +540,19 @@ export function getProviderConfig(provider: string) {
         apiKey: process.env.MINIMAX_API_KEY || '',
         model: process.env.MINIMAX_MODEL || 'MiniMax-M3',
       };
+    case 'custom': {
+      // Sync getter over the adapter's last-known persisted config (the
+      // async persisted read populates it; env CUSTOM_* is the fallback
+      // before that, mirroring the env-based cases above).
+      const custom = getCustomConfigSync();
+      return {
+        url: custom.baseUrl,
+        baseUrl: custom.baseUrl,
+        apiKey: custom.apiKey,
+        model: custom.model,
+        timeout: custom.timeout,
+      };
+    }
     case 'fallback':
       return {
         type: 'setup-required',
@@ -517,6 +598,13 @@ export async function executeAIWithFallback(
       fn: () => executeWithHermes(messages, options),
     },
     {
+      name: 'custom',
+      fn: () => executeWithCustom(messages, {
+        ...options,
+        imageBase64: options.image,
+      }),
+    },
+    {
       name: 'minimax',
       fn: () => executeWithMiniMax(messages, {
         ...options,
@@ -524,16 +612,6 @@ export async function executeAIWithFallback(
         // shared provider chain uses `image`. Preserve the image during
         // fallback instead of silently sending a text-only request.
         imageBase64: options.image,
-      }),
-    },
-    {
-      name: 'bailian',
-      fn: () => executeWithBailian({
-        prompt,
-        image: options.image,
-        model: options.model,
-        timeoutMs: options.timeout,
-        temperature: options.temperature,
       }),
     },
     {
@@ -556,6 +634,30 @@ export async function executeAIWithFallback(
     ? providerChain
     : providerChain.filter(provider => isLocalProvider(provider.name));
 
+  // Custom selection gate (pass 3): an unselected custom endpoint
+  // must never receive traffic — not as a fallback behind a failing
+  // local provider, and not via the local-only filter (custom is not
+  // a cloud provider, so that filter kept it). Custom participates
+  // only when explicitly selected for this call: either this request
+  // asks for `primaryProvider: 'custom'`, or the persisted active
+  // provider is `custom` and the endpoint is configured. The pinned
+  // LM Studio path and the local-only lock still win over both.
+  const requestedPrimaryForGate = options.lmStudioOnly
+    ? undefined
+    : normalizeProviderName(options.primaryProvider);
+  const customExplicitlyRequested = requestedPrimaryForGate === 'custom';
+  let customPersistedSelected = false;
+  if (!options.lmStudioOnly && !customExplicitlyRequested) {
+    const persistedCustom = await getPersistedCustomSettings();
+    customPersistedSelected = isCustomActiveProvider(persistedCustom.activeProvider)
+      && Boolean(persistedCustom.baseUrl);
+  }
+  if (!customExplicitlyRequested && !customPersistedSelected) {
+    const kept = providers.filter(provider => provider.name !== 'custom');
+    providers.length = 0;
+    providers.push(...kept);
+  }
+
   // Pinned-vision policy: callers analysing a plant image can require the
   // LM Studio path only. Filtering runs before primary promotion, so a
   // caller-supplied primaryProvider cannot reroute the image elsewhere.
@@ -570,6 +672,17 @@ export async function executeAIWithFallback(
     : normalizeProviderName(options.primaryProvider);
   if (requestedPrimary) {
     const index = providers.findIndex(provider => provider.name === requestedPrimary);
+    if (index > 0) {
+      const [preferred] = providers.splice(index, 1);
+      providers.unshift(preferred);
+    }
+  } else if (!options.lmStudioOnly && customPersistedSelected) {
+    // Persisted selection honoring (custom only): when the owner set
+    // the custom endpoint active (and configured), it is the first
+    // provider the chain tries. An explicit primaryProvider above
+    // still wins; for every other persisted selection the chain order
+    // is unchanged and custom has already been gated out above.
+    const index = providers.findIndex(provider => provider.name === 'custom');
     if (index > 0) {
       const [preferred] = providers.splice(index, 1);
       providers.unshift(preferred);

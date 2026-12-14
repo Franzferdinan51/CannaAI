@@ -30,6 +30,8 @@ interface SettingsStore extends SettingsUIState {
   switchProvider: (provider: AIProviderType) => Promise<void>;
   updateProviderConfig: (provider: AIProviderType, config: any) => Promise<void>;
   testProviderConnection: (provider: AIProviderType, config?: any) => Promise<void>;
+  testAllProviders: () => Promise<void>;
+  updateJobModels: (jobModels: { chatModel: string; visionModel: string; agentModel: string }) => Promise<void>;
   loadProviderModels: (provider: AIProviderType, config?: any) => Promise<void>;
 
   // LM Studio actions
@@ -90,14 +92,16 @@ const createDefaultSettings = (): Settings => ({
   },
   openclaw: {
     model: '',
-    baseUrl: 'openclaw://local',
+    baseUrl: 'openclaw://gateway/acp',
+    transport: 'acp',
     connected: false,
     managedAuth: true,
     description: 'Uses the connected OpenClaw agent and its active provider',
   },
   hermes: {
     model: '',
-    baseUrl: 'hermes://local',
+    baseUrl: 'http://127.0.0.1:8642/v1',
+    transport: 'hermes-api-server',
     connected: false,
     managedAuth: true,
     description: 'Uses the connected Hermes Agent and its active provider',
@@ -108,6 +112,19 @@ const createDefaultSettings = (): Settings => ({
     baseUrl: 'https://ai.gigamind.dev/claude-code',
     connected: false,
   },
+  custom: {
+    displayName: 'Custom endpoint',
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    connected: false,
+  },
+  jobModels: {
+    chatModel: '',
+    visionModel: '',
+    agentModel: '',
+  },
+  providerHealth: {},
   notifications: {
     enabled: true,
     sound: false,
@@ -138,7 +155,7 @@ const createDefaultSettings = (): Settings => ({
     ],
   },
   units: {
-    temperature: 'celsius',
+    temperature: 'fahrenheit',
     weight: 'grams',
     distance: 'centimeters',
     pressure: 'psi',
@@ -214,6 +231,10 @@ const normalizeSettings = (value: Partial<Settings>): Settings => {
     openclaw: { ...defaults.openclaw, ...source.openclaw },
     hermes: { ...defaults.hermes, ...source.hermes },
     anthropic: { ...defaults.anthropic, ...source.anthropic },
+    custom: { ...defaults.custom, ...source.custom },
+    jobModels: { ...defaults.jobModels, ...source.jobModels },
+    providerHealth: source.providerHealth && typeof source.providerHealth === 'object' ? source.providerHealth : defaults.providerHealth,
+    effectiveVisionModel: source.effectiveVisionModel,
     notifications: {
       ...defaults.notifications,
       ...source.notifications,
@@ -237,6 +258,7 @@ export const useSettingsStore = create<SettingsStore>()(
         availableModels: {} as Record<AIProviderType, AIModel[]>,
         lmStudioData: null,
         isLoading: false,
+        isLoadingProviderModels: false,
         isLoadingLMStudio: false,
         isSaving: false,
         isTesting: false,
@@ -384,7 +406,16 @@ export const useSettingsStore = create<SettingsStore>()(
           set({ isTesting: true, error: '', testResult: null });
           try {
             const result = await settingsAPI.testConnection(provider, config);
-            set({ testResult: result, isTesting: false });
+            const current = get().settings;
+            const providerHealth = result.providerHealth
+              || (result.health && current ? { ...current.providerHealth, [provider]: result.health } : current?.providerHealth);
+            set({
+              testResult: result,
+              isTesting: false,
+              ...(current && providerHealth
+                ? { settings: { ...current, providerHealth }, defaultSettings: get().defaultSettings ? { ...get().defaultSettings!, providerHealth } : current }
+                : {}),
+            });
           } catch (error) {
             set({
               error: error instanceof Error ? error.message : 'Failed to test connection',
@@ -398,19 +429,72 @@ export const useSettingsStore = create<SettingsStore>()(
           }
         },
 
+        testAllProviders: async () => {
+          set({ isTesting: true, error: '' });
+          try {
+            const result = await settingsAPI.testAllProviders();
+            const current = get().settings;
+            set({
+              isTesting: false,
+              ...(current && result.providerHealth
+                ? {
+                    settings: { ...current, providerHealth: result.providerHealth },
+                    defaultSettings: get().defaultSettings ? { ...get().defaultSettings!, providerHealth: result.providerHealth } : current,
+                  }
+                : {}),
+              success: 'Tested all configured providers',
+            });
+          } catch (error) {
+            set({
+              error: error instanceof Error ? error.message : 'Failed to test all providers',
+              isTesting: false,
+            });
+          }
+        },
+
+        updateJobModels: async (jobModels) => {
+          set({ isSaving: true, error: '' });
+          try {
+            const result = await settingsAPI.updateJobModels(jobModels);
+            const current = get().settings;
+            if (current) {
+              const nextSettings = {
+                ...current,
+                jobModels: result.jobModels || jobModels,
+                effectiveVisionModel: result.effectiveVisionModel || current.effectiveVisionModel,
+              };
+              const defaults = get().defaultSettings;
+              set({
+                settings: nextSettings,
+                defaultSettings: defaults ? { ...defaults, jobModels: nextSettings.jobModels, effectiveVisionModel: nextSettings.effectiveVisionModel } : nextSettings,
+                hasChanges: false,
+                isSaving: false,
+                success: 'Per-job model picks saved',
+              });
+            } else {
+              set({ isSaving: false });
+            }
+          } catch (error) {
+            set({
+              error: error instanceof Error ? error.message : 'Failed to update per-job model picks',
+              isSaving: false,
+            });
+          }
+        },
+
         loadProviderModels: async (provider, config) => {
-          set({ isLoading: true, error: '' });
+          set({ isLoadingProviderModels: true, error: '' });
           try {
             const response = await settingsAPI.getProviderModels(provider, config);
             const { availableModels } = get();
             set({
               availableModels: { ...availableModels, [provider]: response.models },
-              isLoading: false
+              isLoadingProviderModels: false
             });
           } catch (error) {
             set({
               error: error instanceof Error ? error.message : 'Failed to load models',
-              isLoading: false
+              isLoadingProviderModels: false
             });
           }
         },
@@ -519,6 +603,11 @@ export const useSettingsStore = create<SettingsStore>()(
             case 'grok':
             case 'openclaw':
             case 'hermes':
+              return !!config.baseUrl;
+            case 'custom':
+              // Base URL is the one required field: local OpenAI-compatible
+              // endpoints often need no key, and the model can be picked
+              // from the fetched catalog.
               return !!config.baseUrl;
             default:
               return false;

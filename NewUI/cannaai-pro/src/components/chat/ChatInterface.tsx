@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { getLogger } from '../../lib/logger-browser';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Bot,
@@ -336,7 +337,7 @@ export function ChatInterface({
       }
       toast.success('Message copied to clipboard');
     } catch (error) {
-      console.warn('Unable to copy chat message:', error);
+      getLogger().warn('unable_to_copy_chat_message', { error: error instanceof Error ? error.message : 'unknown' });
       toast.error('Unable to copy message');
     }
   };

@@ -29,7 +29,7 @@ describe('markUnprobedProviders', () => {
 
   it('leaves entries without a connected field, and non-provider sections, untouched', () => {
     const config = {
-      bailian: { apiKey: '', model: 'qwen-vl-max-latest' },
+      custom: { apiKey: '', model: 'some-model' },
       units: { temperature: 'fahrenheit' },
       notifications: { enabled: true },
       aiProvider: 'lm-studio',

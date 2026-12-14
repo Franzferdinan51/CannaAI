@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import LiveCamera from './LiveCamera';
+import TentCamera from './TentCamera';
 import { getLogger } from '@/lib/logger-browser';
 import { Link } from 'react-router-dom';
 import {
@@ -78,6 +79,7 @@ export default function LiveVisionDashboard() {
   const [enableTrichomeMode, setEnableTrichomeMode] = useState(true);
   const [observationScope, setObservationScope] = useState<'single-plant' | 'multiple-plants' | 'crop'>('single-plant');
   const [expectedPlantCount, setExpectedPlantCount] = useState('');
+  const [cameraSource, setCameraSource] = useState<'webcam' | 'tent'>('webcam');
 
   // Handle image capture and analysis
   const handleImageCapture = useCallback(async (imageData: string, deviceInfo: any) => {
@@ -279,7 +281,7 @@ export default function LiveVisionDashboard() {
             <Card className="bg-slate-800/50 border-slate-600">
               <CardContent className="p-4 text-center">
                 <div className="text-2xl font-bold text-purple-400">
-                  {currentAnalysis?.captureInfo.device.mode === 'microscope' ? 'Microscope' : 'Webcam'}
+                  {currentAnalysis?.captureInfo.device.type || (currentAnalysis?.captureInfo.device.mode === 'microscope' ? 'Microscope' : 'Webcam')}
                 </div>
                 <div className="text-sm text-slate-400">Active Camera</div>
               </CardContent>
@@ -290,14 +292,42 @@ export default function LiveVisionDashboard() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Left Column - Camera and Controls */}
           <div className="space-y-6">
-            {/* Live Camera Component */}
-            <LiveCamera
-              onImageCapture={handleImageCapture}
-              onTrichomeAnalysis={handleTrichomeAnalysis}
-              autoAnalyze={autoAnalysis}
-              analyzeInterval={analysisInterval}
-              enableTrichomeMode={enableTrichomeMode}
-            />
+            {/* Camera source: browser webcam (Wave 57 gating unchanged) or the tent's Spectron camera */}
+            <div className="flex gap-2">
+              <Button
+                variant={cameraSource === 'webcam' ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setCameraSource('webcam')}
+                className="flex-1"
+              >
+                <Webcam className="h-4 w-4 mr-2" />
+                Webcam
+              </Button>
+              <Button
+                variant={cameraSource === 'tent' ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setCameraSource('tent')}
+                className="flex-1"
+              >
+                <Camera className="h-4 w-4 mr-2" />
+                Tent camera
+              </Button>
+            </div>
+
+            {cameraSource === 'webcam' ? (
+              <LiveCamera
+                onImageCapture={handleImageCapture}
+                onTrichomeAnalysis={handleTrichomeAnalysis}
+                autoAnalyze={autoAnalysis}
+                analyzeInterval={analysisInterval}
+                enableTrichomeMode={enableTrichomeMode}
+              />
+            ) : (
+              <TentCamera
+                onImageCapture={handleImageCapture}
+                isAnalyzing={isAnalyzing}
+              />
+            )}
 
             {/* Plant Context Settings */}
             <Card className="bg-slate-800/50 border-slate-600">

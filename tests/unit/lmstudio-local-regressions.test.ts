@@ -29,8 +29,6 @@ const mockCheckLMStudio = jest.fn();
 const mockExecuteWithLMStudio = jest.fn();
 const mockCheckOpenClaw = jest.fn();
 const mockExecuteWithOpenClaw = jest.fn();
-const mockCheckBailian = jest.fn();
-const mockExecuteWithBailian = jest.fn();
 const mockCheckOpenRouter = jest.fn();
 const mockExecuteWithOpenRouter = jest.fn();
 const mockCheckMiniMax = jest.fn();
@@ -47,11 +45,6 @@ jest.mock('@/lib/ai-provider-lmstudio', () => ({
 jest.mock('@/lib/ai-provider-openclaw', () => ({
   checkOpenClaw: (...args: unknown[]) => mockCheckOpenClaw(...args),
   executeWithOpenClaw: (...args: unknown[]) => mockExecuteWithOpenClaw(...args),
-}));
-
-jest.mock('@/lib/ai-provider-bailian', () => ({
-  checkBailian: (...args: unknown[]) => mockCheckBailian(...args),
-  executeWithBailian: (...args: unknown[]) => mockExecuteWithBailian(...args),
 }));
 
 jest.mock('@/lib/ai-provider-openrouter', () => ({
@@ -88,12 +81,10 @@ describe('LM Studio local-model regressions', () => {
     process.env.CANNAAI_ALLOW_CLOUD_AI = 'true';
 
     mockCheckOpenClaw.mockResolvedValue({ available: false, isAvailable: false });
-    mockCheckBailian.mockResolvedValue({ available: false, isAvailable: false });
     mockCheckOpenRouter.mockResolvedValue({ available: false, isAvailable: false });
     mockCheckMiniMax.mockResolvedValue({ available: false, isAvailable: false });
     mockCheckHermes.mockResolvedValue({ available: false, isAvailable: false });
     mockExecuteWithOpenClaw.mockRejectedValue(new Error('OpenClaw unavailable'));
-    mockExecuteWithBailian.mockRejectedValue(new Error('Bailian unavailable'));
     mockExecuteWithOpenRouter.mockRejectedValue(new Error('OpenRouter unavailable'));
     mockExecuteWithMiniMax.mockRejectedValue(new Error('MiniMax unavailable'));
     mockExecuteWithHermes.mockRejectedValue(new Error('Hermes unavailable'));
@@ -115,6 +106,14 @@ describe('LM Studio local-model regressions', () => {
 
     expect(result.primary.provider).toBe('lmstudio');
     expect(result.primary.isAvailable).toBe(true);
+  });
+
+  test('detection reports exactly the five live providers while custom is unselected (wave 59 pass 3 gate: unselected custom appears in no chain, removed provider stays removed)', async () => {
+    const result = await detectAvailableProviders();
+
+    expect(result.all.map((entry: any) => entry.provider)).toEqual([
+      'lmstudio', 'openclaw', 'hermes', 'openrouter', 'minimax',
+    ]);
   });
 
   test('fallback accepts a successful plain-string LM Studio completion', async () => {

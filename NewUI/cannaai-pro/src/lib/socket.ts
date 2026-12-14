@@ -2,6 +2,7 @@ import { io, Socket } from 'socket.io-client';
 import { useCallback, useSyncExternalStore } from 'react';
 import { resolveWebSocketUrl as resolveWebSocketUrlWithoutVite } from './websocket-url';
 import { API_ORIGIN } from './api-origin';
+import { getLogger } from './logger-browser';
 
 export function resolveWebSocketUrl(endpoint: string, baseUrl?: string): string {
   return resolveWebSocketUrlWithoutVite(
@@ -82,17 +83,17 @@ class SocketService {
   private setupEventListeners(socket: Socket) {
 
     socket.on('connect', () => {
-      console.log('Connected to Socket.IO server');
+      getLogger().debug('socket_connected');
       this.notify();
     });
 
     socket.on('disconnect', (reason) => {
-      console.log('Disconnected from Socket.IO server:', reason);
+      getLogger().debug('socket_disconnected', { reason });
       this.notify();
     });
 
     socket.on('connect_error', (error) => {
-      console.error('Socket.IO connection error:', error);
+      getLogger().error('socket_io_connection_error', { error: error instanceof Error ? error.message : 'unknown' });
       this.notify();
     });
 
@@ -154,7 +155,7 @@ class SocketService {
     if (this.socket?.connected) {
       this.socket.emit(event, data);
     } else {
-      console.warn('Socket not connected. Cannot emit event:', event);
+      getLogger().warn('socket_not_connected_cannot_emit_event', { event });
     }
   }
 

@@ -42,7 +42,6 @@ function providerEntryFromDetection(
     name === 'lmstudio' ? process.env.LM_STUDIO_MODEL || process.env.LM_STUDIO_VISION_MODEL || '' :
     name === 'openclaw' ? process.env.OPENCLAW_MODEL || '' :
     name === 'hermes' ? process.env.HERMES_MODEL || '' :
-    name === 'bailian' ? process.env.BAILIAN_MODEL || '' :
     name === 'openrouter' ? process.env.OPENROUTER_MODEL || '' : '';
   return {
     name,
@@ -319,7 +318,6 @@ function getApiKeyStatus(provider: string): boolean {
     openclaw: process.env.OPENCLAW_AGENT_COMMAND || '',
     hermes: process.env.HERMES_API_KEY || process.env.HERMES_API_SERVER_KEY || process.env.HERMES_AGENT_COMMAND || '',
     minimax: process.env.MINIMAX_API_KEY || '',
-    bailian: process.env.BAILIAN_API_KEY || '',
   };
 
   return !!keys[provider];
@@ -332,7 +330,6 @@ function getEnvironmentVars(provider: string): string[] {
     openclaw: ['OPENCLAW_AGENT_COMMAND', 'OPENCLAW_MODEL'],
     hermes: ['HERMES_API_URL', 'HERMES_API_KEY', 'HERMES_MODEL', 'HERMES_AGENT_COMMAND'],
     minimax: ['MINIMAX_API_KEY', 'MINIMAX_BASE_URL', 'MINIMAX_MODEL'],
-    bailian: ['BAILIAN_API_KEY', 'BAILIAN_MODEL'],
   };
 
   return vars[provider] || [];
@@ -453,11 +450,6 @@ function getAllEnvironmentVars(): Record<string, { description: string; required
     },
     MINIMAX_API_KEY: {
       description: 'MiniMax API key',
-      required: false,
-      example: '...'
-    },
-    BAILIAN_API_KEY: {
-      description: 'Alibaba Bailian API key',
       required: false,
       example: '...'
     }

@@ -37,6 +37,16 @@ interface LiveCameraProps {
   enableTrichomeMode?: boolean;
 }
 
+// navigator.mediaDevices only exists in a secure context (HTTPS or
+// localhost). Over plain HTTP on the tailnet it is undefined, so detect
+// that up front instead of auto-starting into an error banner.
+function isLiveCameraAvailable(): boolean {
+  return typeof navigator !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    window.isSecureContext !== false &&
+    Boolean(navigator.mediaDevices?.getUserMedia);
+}
+
 interface DeviceInfo {
   deviceId: string;
   label: string;
@@ -60,6 +70,7 @@ export default function LiveCamera({
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
 
   
+  const [cameraAvailable] = useState(isLiveCameraAvailable);
   const [isStreaming, setIsStreaming] = useState(false);
   // The preview <video> must mount while the stream is still binding:
   // bindStreamToVideo polls for videoRef, which only exists once the
@@ -103,12 +114,13 @@ export default function LiveCamera({
 
   // Get available video devices with enhanced detection
   const getDevices = useCallback(async () => {
+    if (!cameraAvailable) return;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       const videoDevices = devices
         .filter(device => device.kind === 'videoinput')
-        .map(device => {
-          const label = device.label || `Camera ${devices.indexOf(device)}`;
+        .map((device, index) => {
+          const label = device.label || `Camera ${index + 1}`;
           const isMicroscope = label.toLowerCase().includes('microscope') ||
                              label.toLowerCase().includes('dino') ||
                              label.toLowerCase().includes('jiusion') ||
@@ -158,10 +170,11 @@ export default function LiveCamera({
       getLogger().error('live_camera_devices_error', { error: err instanceof Error ? err.message : 'unknown' });
       setError('Unable to access camera devices');
     }
-  }, [selectedDevice, isMobileDevice]);
+  }, [selectedDevice, isMobileDevice, cameraAvailable]);
 
   // Start video stream with fallback mechanism
   const startStream = useCallback(async () => {
+    if (!cameraAvailable) return;
     const attemptStream = async (constraints: MediaStreamConstraints, attemptName: string): Promise<MediaStream> => {
       getLogger().debug('live_camera_stream_attempt', { attempt: attemptName });
       try {
@@ -363,7 +376,7 @@ export default function LiveCamera({
         streamRef.current = null;
       }
     }
-  }, [selectedDevice, resolution, isMobileDevice]);
+  }, [selectedDevice, resolution, isMobileDevice, cameraAvailable]);
 
   // Stop video stream
   const stopStream = useCallback(() => {
@@ -527,19 +540,19 @@ export default function LiveCamera({
     if (autoAnalyze && isStreaming && analyzeInterval > 0) {
       setAnalysisCountdown(analyzeInterval);
 
+      let remaining = analyzeInterval;
       intervalRef.current = setInterval(() => {
-        setAnalysisCountdown(prev => {
-          if (prev <= 1) {
-            const result = captureImage();
-            if (result) {
-              onImageCapture(result.imageData, result.deviceInfo);
-              setIsAnalyzing(true);
-              setTimeout(() => setIsAnalyzing(false), 2000);
-            }
-            return analyzeInterval;
+        remaining -= 1;
+        if (remaining <= 0) {
+          remaining = analyzeInterval;
+          const result = captureImage();
+          if (result) {
+            onImageCapture(result.imageData, result.deviceInfo);
+            setIsAnalyzing(true);
+            setTimeout(() => setIsAnalyzing(false), 2000);
           }
-          return prev - 1;
-        });
+        }
+        setAnalysisCountdown(remaining);
       }, 1000);
     } else {
       if (intervalRef.current) {
@@ -560,16 +573,20 @@ export default function LiveCamera({
   // Initialize on mount
   useEffect(() => {
     detectMobileDevice();
-    getDevices();
+    if (cameraAvailable) {
+      getDevices();
+    }
 
     return () => {
       stopStream();
     };
-  }, []);
+    // getDevices is stable enough for mount-only init; cameraAvailable is fixed at mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraAvailable, detectMobileDevice, stopStream]);
 
   // Start stream when device or resolution changes
   useEffect(() => {
-    if (!selectedDevice) return undefined;
+    if (!cameraAvailable || !selectedDevice) return undefined;
 
     // Restart only when the selected device or requested resolution changes.
     // Including isStreaming here made the stream's own successful start
@@ -581,7 +598,7 @@ export default function LiveCamera({
     }, 100);
 
     return () => window.clearTimeout(restartTimer);
-  }, [selectedDevice, resolution, startStream, stopStream]);
+  }, [cameraAvailable, selectedDevice, resolution, startStream, stopStream]);
 
   // Update resolution based on camera mode
   useEffect(() => {
@@ -593,6 +610,32 @@ export default function LiveCamera({
       setResolution({ width: 1280, height: 720 });
     }
   }, [cameraMode]);
+
+  if (!cameraAvailable) {
+    return (
+      <div className={className}>
+        <Card className="bg-slate-800/50 border-slate-600">
+          <CardHeader className="pb-4">
+            <CardTitle className="flex items-center text-slate-200">
+              <CameraOff className="h-5 w-5 mr-2" />
+              Live camera unavailable
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm text-slate-300">
+              Browsers only allow camera access on a secure page: HTTPS or localhost.
+              This page was loaded over plain HTTP, so the live camera cannot start here.
+            </p>
+            <p className="text-sm text-slate-400">
+              Open this page over HTTPS (or from localhost) to use the live camera,
+              or upload a photo on the Plant Analysis page (the Scanner, /scanner)
+              instead — uploaded images are analyzed there.
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className={`space-y-4 ${className}`}>

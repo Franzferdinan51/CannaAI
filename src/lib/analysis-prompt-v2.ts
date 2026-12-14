@@ -74,7 +74,10 @@ ${observationScope === 'single-plant'
 - Separate shared conditions affecting the whole crop or growing area (lighting, humidity, temperature, irrigation, pests appearing across plants) from issues isolated to one plant.
 - If plants cannot be reliably separated, say so in uncertainties and explain what framing or individual photos are needed. Do not present a blended crop diagnosis as an individual diagnosis.
 
----
+## SEX & HERMAPHRODITE CHECK (every analysis)
+- Check each visible plant's nodes and flower sites for male or hermaphrodite signs: smooth round pollen sacs on short stalks at any node, including lower and interior nodes (sacs never carry white hairs), sacs clustered like tiny grapes, opened pale yellow-green male flowers, nodes bearing both sacs and pistils, banana-shaped anthers poking out of buds, stamens tucked inside female flowers, fine yellow pollen dust on the leaves below a node, or bracts swelling with seed.
+- If any sign is visible, name it in that plant's diagnosis and observations with its location, and flag it prominently in the summary — one male or hermaphrodite can pollinate the whole grow.
+- If the image resolution cannot resolve individual pre-flowers at the nodes, state that limit in uncertainties instead of declaring the plant female.
 
 ## ⚠️ CRITICAL: JSON-ONLY OUTPUT REQUIRED
 
