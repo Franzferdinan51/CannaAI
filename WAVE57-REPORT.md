@@ -197,3 +197,38 @@ suggested; the old paid POST was removed as instructed.
 Frontend behavior (LiveCamera panel, provider cards, toasts) was
 verified by typecheck and code inspection only; no browser run was
 performed in this environment.
+
+## Pass 2
+
+The Settings model list in `LMStudioSection.tsx` used a raw Radix
+`ScrollArea.Root` with no `ScrollArea.Scrollbar` composed, so the
+viewport clipped at 600px and models below the fold were unreachable.
+Added a vertical `ScrollArea.Scrollbar` with a `ScrollArea.Thumb`
+(thin, subtle white thumb with an emerald hover tint, matching the
+scrollbar composition in `components/ui/scroll-area.tsx`) and made the
+Root `relative` so the scrollbar anchors inside it. No `Corner` is
+needed for a vertical-only scrollbar. The 600px height is kept: with
+scrolling restored it is a sensible viewport for the model cards.
+
+Audit of the rest of NewUI for the same defect: the only other
+`ScrollArea.Root` is the shared wrapper in
+`components/ui/scroll-area.tsx`, which already composes a
+`ScrollBar` (with Thumb) and a `Corner`, so its consumers
+(`ChatInterface`, `ChatSidebar`) are unaffected. `Plants.tsx` defines
+a local `ScrollArea` as a plain `overflow-auto` div, not Radix, so it
+is not affected. No other instances needed fixing.
+
+No new test was added: this is a JSX composition fix with no program
+logic change, verified by the existing gates below.
+
+Files touched:
+
+- `NewUI/cannaai-pro/src/components/settings/components/LMStudioSection.tsx`
+- `WAVE57-REPORT.md` (this file)
+
+Verification:
+
+- `npm run typecheck:server` — green
+- `npm run typecheck:source` — green
+- NewUI `npm run typecheck` — green
+- `npx jest` — 103 suites / 844 tests, all passing (unchanged)
