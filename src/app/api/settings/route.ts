@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isMaskedValue, maskSettings, safeMergeSettings } from '@/lib/settings-security';
-import { normalizeJobModels, resetPersistedJobModelsCache, resolveVisionModel } from '@/lib/job-models';
+import { normalizeJobModels, resetPersistedJobModelsCache, seedPersistedJobModelsCache, resolveVisionModel } from '@/lib/job-models';
+import { primeCustomConfigCache } from '@/lib/ai-provider-custom';
 import { prisma } from '@/lib/prisma';
 import { getLiveLmStudioStatus } from '@/lib/lmstudio-status';
 import { markUnprobedProviders } from '@/lib/provider-status';
@@ -301,6 +302,13 @@ export async function POST(request: NextRequest) {
 
         settings[settingsKey] = safeMergeSettings(settings[settingsKey], config);
 
+        // Keep the runtime custom adapter in step with a memory-only
+        // save: prime its cache from the just-saved section so the new
+        // endpoint is callable even when the database write failed.
+        if (provider === 'custom') {
+          primeCustomConfigCache(settings.custom || {}, settings.aiProvider);
+        }
+
         const providerPersisted = await persistSettings();
         return NextResponse.json({
           success: true,
@@ -325,6 +333,10 @@ export async function POST(request: NextRequest) {
         }
 
         settings.aiProvider = provider;
+
+        // A switch to/from the custom endpoint must reach the runtime
+        // detection/execution promotion even on a memory-only save.
+        primeCustomConfigCache(settings.custom || {}, settings.aiProvider);
 
         const switchPersisted = await persistSettings();
         return NextResponse.json({
@@ -445,8 +457,16 @@ export async function POST(request: NextRequest) {
           ...config,
         });
         const jobModelsPersisted = await persistSettings();
-        // Let analyze/health/chat see the new picks immediately.
-        resetPersistedJobModelsCache();
+        // Let analyze/health/chat see the new picks immediately. On a
+        // successful persist, reset so the next read reloads them from
+        // the database; on a memory-only save, seed the cache with the
+        // in-memory picks instead, or the reset would reload the old
+        // database picks and silently discard the edit.
+        if (jobModelsPersisted) {
+          resetPersistedJobModelsCache();
+        } else {
+          seedPersistedJobModelsCache(settings.jobModels);
+        }
         return NextResponse.json({
           success: true,
           message: 'Per-job model picks updated',

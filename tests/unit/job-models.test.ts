@@ -15,8 +15,11 @@ import {
   normalizeJobModels,
   resetPersistedJobModelsCache,
   resolveAgentModel,
+  resolveAnalyzeChatModel,
+  resolveAnalyzeVisionModel,
   resolveChatModel,
   resolveVisionModel,
+  seedPersistedJobModelsCache,
 } from '@/lib/job-models';
 
 describe('vision model resolution (wave 59)', () => {
@@ -56,6 +59,92 @@ describe('vision model resolution (wave 59)', () => {
   });
 });
 
+describe('unified analyze vision resolution (wave 59 pass 2)', () => {
+  // Precedence: settings pick → env pin → request model → stored model.
+  const ctx = { requestModel: 'request-model', storedModel: 'stored-model' };
+
+  test('settings pick + request: pick wins', () => {
+    expect(resolveAnalyzeVisionModel(
+      { visionModel: 'settings-vision' },
+      ctx,
+      { LM_STUDIO_VISION_MODEL: 'env-vision' } as NodeJS.ProcessEnv,
+    )).toEqual({ model: 'settings-vision', source: 'settings' });
+  });
+
+  test('settings pick only', () => {
+    expect(resolveAnalyzeVisionModel({ visionModel: 'settings-vision' }, {}, {}))
+      .toEqual({ model: 'settings-vision', source: 'settings' });
+  });
+
+  test('env pin + stored differing (and a request model): env pin wins', () => {
+    expect(resolveAnalyzeVisionModel(
+      { visionModel: '' },
+      ctx,
+      { LM_STUDIO_VISION_MODEL: 'env-vision', LM_STUDIO_MODEL: 'env-model' } as NodeJS.ProcessEnv,
+    )).toEqual({ model: 'env-vision', source: 'env' });
+  });
+
+  test('env LM_STUDIO_MODEL fills the pin slot when no vision pin is set', () => {
+    expect(resolveAnalyzeVisionModel({}, ctx, { LM_STUDIO_MODEL: 'env-model' } as NodeJS.ProcessEnv))
+      .toEqual({ model: 'env-model', source: 'env' });
+  });
+
+  test('request only (no pick, no env): request wins over stored', () => {
+    expect(resolveAnalyzeVisionModel({}, ctx, {})).toEqual({ model: 'request-model', source: 'request' });
+  });
+
+  test('stored only', () => {
+    expect(resolveAnalyzeVisionModel({}, { storedModel: 'stored-model' }, {}))
+      .toEqual({ model: 'stored-model', source: 'stored' });
+  });
+
+  test('none', () => {
+    expect(resolveAnalyzeVisionModel({}, {}, {})).toEqual({ model: '', source: 'none' });
+    expect(resolveAnalyzeVisionModel({ visionModel: '  ' }, { requestModel: ' ', storedModel: '' }, {}))
+      .toEqual({ model: '', source: 'none' });
+  });
+
+  test('health resolution equals analyze resolution when a pick or env pin exists', () => {
+    const env = { LM_STUDIO_VISION_MODEL: 'env-vision' } as NodeJS.ProcessEnv;
+    const picked = { visionModel: 'settings-vision' };
+    expect(resolveVisionModel(picked, env).model)
+      .toBe(resolveAnalyzeVisionModel(picked, ctx, env).model);
+    expect(resolveVisionModel({}, env).model)
+      .toBe(resolveAnalyzeVisionModel({}, ctx, env).model);
+    expect(resolveVisionModel({}, { LM_STUDIO_MODEL: 'env-model' }).model)
+      .toBe(resolveAnalyzeVisionModel({}, ctx, { LM_STUDIO_MODEL: 'env-model' }).model);
+  });
+});
+
+describe('unified analyze chat resolution (wave 59 pass 2)', () => {
+  const ctx = { requestModel: 'request-model', storedModel: 'stored-model' };
+
+  test('chat pick wins over env pins, request, and stored', () => {
+    expect(resolveAnalyzeChatModel(
+      { chatModel: 'settings-chat' },
+      ctx,
+      { LM_STUDIO_TEXT_MODEL: 'env-text', LM_STUDIO_MODEL: 'env-model' } as NodeJS.ProcessEnv,
+    )).toEqual({ model: 'settings-chat', source: 'settings' });
+  });
+
+  test('env text pin wins over request and stored', () => {
+    expect(resolveAnalyzeChatModel(
+      {},
+      ctx,
+      { LM_STUDIO_TEXT_MODEL: 'env-text', LM_STUDIO_MODEL: 'env-model' } as NodeJS.ProcessEnv,
+    )).toEqual({ model: 'env-text', source: 'env' });
+    expect(resolveAnalyzeChatModel({}, ctx, { LM_STUDIO_MODEL: 'env-model' } as NodeJS.ProcessEnv))
+      .toEqual({ model: 'env-model', source: 'env' });
+  });
+
+  test('request only, stored only, none', () => {
+    expect(resolveAnalyzeChatModel({}, ctx, {})).toEqual({ model: 'request-model', source: 'request' });
+    expect(resolveAnalyzeChatModel({}, { storedModel: 'stored-model' }, {}))
+      .toEqual({ model: 'stored-model', source: 'stored' });
+    expect(resolveAnalyzeChatModel({}, {}, {})).toEqual({ model: '', source: 'none' });
+  });
+});
+
 describe('chat/agent job model resolution (wave 59)', () => {
   test('job pick wins, provider model field is the fallback', () => {
     expect(resolveChatModel({ chatModel: 'chat-pick' }, 'provider-model')).toBe('chat-pick');
@@ -87,6 +176,14 @@ describe('getPersistedJobModels (wave 59)', () => {
     await expect(getPersistedJobModels()).resolves.toEqual({
       chatModel: 'c1', visionModel: 'v1', agentModel: 'a1',
     });
+  });
+
+  test('seeded picks are served without a database read (failed-save survival)', async () => {
+    seedPersistedJobModelsCache({ chatModel: 'seeded-chat', visionModel: 'seeded-vision', agentModel: '' });
+    await expect(getPersistedJobModels()).resolves.toEqual({
+      chatModel: 'seeded-chat', visionModel: 'seeded-vision', agentModel: '',
+    });
+    expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
   test('missing settings or section yields empty picks, never throws', async () => {

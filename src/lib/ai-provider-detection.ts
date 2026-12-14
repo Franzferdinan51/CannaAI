@@ -10,6 +10,13 @@ import { checkOpenRouter, executeWithOpenRouter } from './ai-provider-openrouter
 import { executeWithLMStudio, checkLMStudio, getLMStudioApiKey } from './ai-provider-lmstudio';
 import { checkMiniMax, executeWithMiniMax } from './ai-provider-minimax';
 import { checkHermes, executeWithHermes } from './ai-provider-hermes';
+import {
+  checkCustom,
+  executeWithCustom,
+  getCustomConfigSync,
+  getPersistedCustomSettings,
+  isCustomActiveProvider,
+} from './ai-provider-custom';
 import { getLogger } from './logger';
 
 const log = getLogger().child({ tag: '[DETECTION]' });
@@ -65,6 +72,7 @@ export type AIExecuteOptions = AIExecutionOptions & {
 export { checkLMStudio } from './ai-provider-lmstudio';
 export { checkOpenRouter } from './ai-provider-openrouter';
 export { checkMiniMax } from './ai-provider-minimax';
+export { checkCustom } from './ai-provider-custom';
 export { checkOpenClaw } from './ai-provider-openclaw';
 
 export const isServerless = process.env.NETLIFY || process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME;
@@ -120,6 +128,13 @@ function normalizeProviderName(provider?: string): string | undefined {
  *   where their agent runs, not a third-party API).
  * "Cloud" means third-party hosted APIs: minimax (api.minimax.io)
  * and openrouter (openrouter.ai).
+ *
+ * The custom provider is the operator's own configured endpoint
+ * (baseUrl chosen in Settings, often a local/self-hosted server), so it
+ * is NOT in the cloud set: selecting it as the active provider is the
+ * explicit opt-in. It sits after the local/agent providers in the
+ * chain, alongside openrouter/minimax, and is promoted to primary
+ * only when the persisted active provider is `custom`.
  */
 export const CLOUD_AI_PROVIDERS: ReadonlySet<string> = new Set([
   'minimax',
@@ -196,6 +211,8 @@ function providerRecommendations(provider: string, isAvailable: boolean): string
       return ['Configure MINIMAX_API_KEY if MiniMax should be used'];
     case 'hermes':
       return ['Start Hermes API server with `hermes gateway` or configure the legacy Hermes proxy'];
+    case 'custom':
+      return ['Set the custom endpoint base URL in Settings → AI Configuration'];
     default:
       return [];
   }
@@ -220,6 +237,36 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
   };
 
   if (options.fastLocal) {
+    // A persisted `custom` selection outranks the local-first shortcut:
+    // when the owner set the custom endpoint active and it is
+    // configured, it is the primary before any local probe runs. When
+    // it is not selected (or not configured) this is exactly a no-op.
+    const persistedCustom = await getPersistedCustomSettings();
+    if (isCustomActiveProvider(persistedCustom.activeProvider) && persistedCustom.baseUrl) {
+      const primary = {
+        provider: 'custom',
+        isAvailable: true,
+        reason: 'Custom endpoint is the selected active provider',
+        recommendations: [],
+        data: {
+          isAvailable: true,
+          provider: 'custom',
+          reason: 'Custom endpoint configured',
+          config: {
+            baseUrl: persistedCustom.baseUrl,
+            apiKey: persistedCustom.apiKey,
+            model: persistedCustom.model,
+          },
+        },
+      };
+      return {
+        primary,
+        fallback: [],
+        all: [primary],
+        recommendations: [],
+      };
+    }
+
     const local = await runCheck(
       checkLMStudio(true, options.lmStudioBaseUrl, options.lmStudioApiKey),
       // The catalog probe walks up to two endpoints x two paths with its
@@ -279,12 +326,15 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
 
   // Run local / inexpensive probes together. These timeouts are outer safety
   // rails; provider implementations may also abort their own fetch calls.
-  const [lmstudio, openclaw, hermes, openrouter, minimax] = await Promise.all([
+  const [lmstudio, openclaw, hermes, custom, openrouter, minimax] = await Promise.all([
     runCheck(checkLMStudio(false, options.lmStudioBaseUrl, options.lmStudioApiKey), 10000, 'lmstudio'),
     // OpenClaw's ACP/gateway status check includes a local RPC handshake and
     // can legitimately take longer than an HTTP health probe.
     runCheck(checkOpenClaw(), 20000, 'openclaw'),
     runCheck(checkHermes(), 10000, 'hermes'),
+    // Custom availability is configuration-only (baseUrl set in the
+    // persisted settings), so this probe is a bounded settings read.
+    runCheck(checkCustom(), 10000, 'custom'),
     cloudAllowed ? runCheck(checkOpenRouter(), 20000, 'openrouter') : Promise.resolve(cloudDisabled),
     cloudAllowed ? runCheck(checkMiniMax(), 20000, 'minimax') : Promise.resolve(cloudDisabled),
   ]);
@@ -312,6 +362,13 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
       data: hermes.r,
     },
     {
+      provider: 'custom',
+      isAvailable: custom.isAvailable,
+      reason: custom.isAvailable ? (custom.r as any)?.reason || 'configured' : (custom.r as any)?.reason || 'not configured',
+      recommendations: providerRecommendations('custom', custom.isAvailable),
+      data: custom.r,
+    },
+    {
       provider: 'openrouter',
       isAvailable: openrouter.isAvailable,
       reason: openrouter.isAvailable ? (openrouter.r as any)?.reason || 'connected' : (openrouter.r as any)?.reason || 'not reachable',
@@ -326,6 +383,20 @@ export async function detectAvailableProviders(options: { lmStudioBaseUrl?: stri
       data: minimax.r,
     },
   ];
+
+  // Persisted selection honoring (custom only): when the owner set the
+  // custom endpoint as the active provider and it is configured, it is
+  // the primary — ahead of the local-first order. When it is not the
+  // selected provider, nothing is reordered and every other provider
+  // keeps its existing behavior.
+  const persistedCustom = await getPersistedCustomSettings();
+  if (isCustomActiveProvider(persistedCustom.activeProvider)) {
+    const customIndex = results.findIndex(result => result.provider === 'custom');
+    if (customIndex > 0 && results[customIndex].isAvailable) {
+      const [preferred] = results.splice(customIndex, 1);
+      results.unshift(preferred);
+    }
+  }
 
   // Local-only lock: prune cloud providers from the reported set entirely,
   // so no status surface or fallback list can offer them while locked.
@@ -453,6 +524,19 @@ export function getProviderConfig(provider: string) {
         apiKey: process.env.MINIMAX_API_KEY || '',
         model: process.env.MINIMAX_MODEL || 'MiniMax-M3',
       };
+    case 'custom': {
+      // Sync getter over the adapter's last-known persisted config (the
+      // async persisted read populates it; env CUSTOM_* is the fallback
+      // before that, mirroring the env-based cases above).
+      const custom = getCustomConfigSync();
+      return {
+        url: custom.baseUrl,
+        baseUrl: custom.baseUrl,
+        apiKey: custom.apiKey,
+        model: custom.model,
+        timeout: custom.timeout,
+      };
+    }
     case 'fallback':
       return {
         type: 'setup-required',
@@ -496,6 +580,13 @@ export async function executeAIWithFallback(
     {
       name: 'hermes',
       fn: () => executeWithHermes(messages, options),
+    },
+    {
+      name: 'custom',
+      fn: () => executeWithCustom(messages, {
+        ...options,
+        imageBase64: options.image,
+      }),
     },
     {
       name: 'minimax',
@@ -544,6 +635,19 @@ export async function executeAIWithFallback(
     if (index > 0) {
       const [preferred] = providers.splice(index, 1);
       providers.unshift(preferred);
+    }
+  } else if (!options.lmStudioOnly) {
+    // Persisted selection honoring (custom only): when the owner set
+    // the custom endpoint active, it is the first provider the chain
+    // tries. An explicit primaryProvider above still wins; for every
+    // other persisted selection the chain order is unchanged.
+    const persistedCustom = await getPersistedCustomSettings();
+    if (isCustomActiveProvider(persistedCustom.activeProvider)) {
+      const index = providers.findIndex(provider => provider.name === 'custom');
+      if (index > 0) {
+        const [preferred] = providers.splice(index, 1);
+        providers.unshift(preferred);
+      }
     }
   }
 

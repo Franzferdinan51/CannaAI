@@ -24,6 +24,7 @@ jest.mock('@/lib/lmstudio-status', () => ({
 }));
 
 import { GET, POST } from '@/app/api/settings/route';
+import { getPersistedJobModels, resetPersistedJobModelsCache } from '@/lib/job-models';
 
 function post(body: Record<string, unknown>) {
   return POST(new Request('http://localhost/api/settings', {
@@ -192,4 +193,30 @@ describe('/api/settings wave 59: custom provider, providerHealth, jobModels', ()
     expect(body.effectiveVisionModel).toEqual(expect.objectContaining({ source: expect.any(String) }));
     expect(body.settings.jobModels).toEqual(expect.objectContaining({ chatModel: 'chat-pick' }));
   });
+  test('failed update_job_models save keeps the new picks visible to runtime resolution', async () => {
+    // Database still holds the old (empty) picks; the upsert now fails,
+    // so the save is memory-only.
+    resetPersistedJobModelsCache();
+    mockFindFirst.mockResolvedValue({ id: 7, config: { aiProvider: 'lm-studio', jobModels: { chatModel: '', visionModel: '', agentModel: '' } }, updatedAt: new Date() });
+    mockUpsert.mockRejectedValueOnce(new Error('database unavailable'));
+
+    const response = await post({
+      action: 'update_job_models',
+      config: { chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent' },
+    });
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.persistence).toBe('memory');
+    expect(body.jobModels).toEqual({ chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent' });
+
+    // Analyze/chat/health read through getPersistedJobModels: the new
+    // picks must survive even though the database write failed.
+    const findFirstCalls = mockFindFirst.mock.calls.length;
+    await expect(getPersistedJobModels()).resolves.toEqual({
+      chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent',
+    });
+    expect(mockFindFirst.mock.calls.length).toBe(findFirstCalls);
+  });
+
 });

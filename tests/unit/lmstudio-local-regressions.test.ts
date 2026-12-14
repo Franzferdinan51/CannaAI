@@ -108,11 +108,11 @@ describe('LM Studio local-model regressions', () => {
     expect(result.primary.isAvailable).toBe(true);
   });
 
-  test('detection reports exactly the five live providers (wave 59: removed provider stays removed)', async () => {
+  test('detection reports exactly the six live providers (wave 59 pass 2: custom joins after hermes, removed provider stays removed)', async () => {
     const result = await detectAvailableProviders();
 
     expect(result.all.map((entry: any) => entry.provider)).toEqual([
-      'lmstudio', 'openclaw', 'hermes', 'openrouter', 'minimax',
+      'lmstudio', 'openclaw', 'hermes', 'custom', 'openrouter', 'minimax',
     ]);
   });
 

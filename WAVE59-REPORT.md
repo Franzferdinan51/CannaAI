@@ -198,3 +198,113 @@ Removed every live reference:
   by that timer (same as the old no-env-pin candidate path).
 - Frontend changes were verified by typecheck and the unit suite only, not
   exercised in a live browser against a running backend.
+
+## Pass 2 — Codex DO-NOT-SHIP fixes
+
+Codex reviewed wave 59 (2 High + 2 Medium). All four findings are fixed
+below; the last pass-1 "Found but not fixed" bullet about `custom` not
+participating in runtime detection/execution is now resolved.
+
+### Fix 1 (High) — `custom` wired into the runtime
+
+- New execution adapter `src/lib/ai-provider-custom.ts`, modeled on the
+  minimax/openrouter adapters: reads the persisted `custom` settings
+  section (bounded 750 ms lookup, 30 s cache, same pattern as
+  job-models/lmstudio-settings; `CUSTOM_BASE_URL`/`CUSTOM_API_KEY`/
+  `CUSTOM_MODEL` env fallback; masked keys never sent), then POSTs
+  OpenAI-compatible chat completions to `{baseUrl}/chat/completions`
+  with the configured model, key optional. Vision calls attach the
+  image as an OpenAI-style `image_url` data-URL part on the last user
+  message (raw base64 wrapped as a jpeg data URL); endpoint errors
+  reject so the normal fallback chain handles them.
+- Registered in `src/lib/ai-provider-detection.ts`: `checkCustom`
+  availability is "configured" (`baseUrl` non-empty, no network probe);
+  a `getProviderConfig('custom')` case returns the last-known persisted
+  config; and `custom` sits in detection/execution after the
+  local/agent providers (lmstudio → openclaw → hermes → **custom** →
+  minimax → openrouter). `custom` is deliberately NOT in
+  `CLOUD_AI_PROVIDERS`: the baseUrl is the operator's own configured
+  endpoint, so selecting it is the explicit opt-in the local-only lock
+  exists to require.
+- Persisted-selection honoring: no provider had this before, so it was
+  added for `custom` only. When the persisted `aiProvider` is `custom`
+  and the endpoint is configured, detection puts it first (including
+  the `fastLocal` shortcut) and `executeAIWithFallback` tries it first;
+  an explicit `primaryProvider` still wins, and when `custom` is not
+  selected nothing is reordered for any provider. The settings route
+  primes the adapter cache on `update_provider`/`switch_provider` so a
+  memory-only save still reaches the runtime.
+
+### Fix 2 + 3 (High/Medium) — one vision-model resolution everywhere
+
+Analyze, the LM Studio adapter, and health disagreed in edge cases
+(cache keyed by request model while the adapter ran the settings pick;
+stored model outranking the env pin in the cache while the adapter ran
+the pin). There is now exactly one implementation in
+`src/lib/job-models.ts` — `resolveAnalyzeVisionModel` /
+`resolveAnalyzeChatModel` — and analyze resolves once and uses that
+single value for the adapter call, the JSON-retry call, the
+result-cache key, and the response/record model metadata.
+
+Final precedence, as implemented:
+
+- Vision: settings `jobModels.visionModel` → env `LM_STUDIO_VISION_MODEL`
+  → env `LM_STUDIO_MODEL` → per-request model → stored `lmStudio.model`
+- Chat (text-only analyze): settings `jobModels.chatModel` → env
+  `LM_STUDIO_TEXT_MODEL` → env `LM_STUDIO_MODEL` → per-request model →
+  stored `lmStudio.model`
+
+Health keeps `resolveVisionModel` (settings → env), which is exactly
+the first two slots of the vision chain — it has no request or stored
+context — so health's value equals the analyze resolution whenever a
+settings pick or an env pin exists (asserted by test). The stored
+model never outranks a pin on any surface because the pin is a
+deployment/operator decision made outside the settings blob, while the
+stored `lmStudio.model` is just the last saved provider field and can
+be stale; ranking it last also keeps the pre-wave-59 behavior that an
+env pin always wins over caller input.
+
+### Fix 4 (Medium) — failed save no longer discards job picks
+
+`update_job_models` in `src/app/api/settings/route.ts` reset the
+persisted-job-model cache unconditionally, so a memory-only save
+(`persistSettings()` → false) reloaded the old database picks. Now a
+successful persist still resets (next read reloads from the database),
+and a failed persist seeds the cache with the in-memory picks via the
+new `seedPersistedJobModelsCache` in `src/lib/job-models.ts`, so
+`getPersistedJobModels()` consumers (analyze/chat/health) keep seeing
+the just-saved picks until the normal 30 s TTL expires.
+
+### Tests (pass 2)
+
+- `tests/unit/ai-provider-custom.test.ts` (new, 13 tests): configured vs
+  unconfigured availability; detection includes custom after the locals
+  when configured (LM Studio stays primary when not selected), excludes
+  availability when unconfigured, and makes persisted-active custom the
+  primary; `getProviderConfig('custom')`; execution request shape with
+  mocked fetch (URL/method/bearer header/optional key/caller model
+  override), vision `image_url` data-URL format, raw-base64 wrapping,
+  endpoint-error rejection, fail-fast when unconfigured; persisted-active
+  custom tried first by `executeAIWithFallback`.
+- `tests/unit/job-models.test.ts`: full analyze precedence matrix for
+  vision (pick+request, pick only, env pin + stored differing,
+  `LM_STUDIO_MODEL` slot, request only, stored only, none), the chat
+  chain equivalently, health-equals-analyze whenever a pick or pin
+  exists, and cache seeding without a database read.
+- `tests/unit/settings-wave59.test.ts`: failed `update_job_models`
+  save → `persistence: 'memory'` and subsequent
+  `getPersistedJobModels()` still returns the new picks with no
+  database reload.
+- `tests/unit/lmstudio-local-regressions.test.ts`: expected provider
+  list updated to the six live providers with `custom` after `hermes`.
+
+### Verification (pass 2)
+
+- Full suite: 106 suites / 903 tests pass (pass 1 was 105 / 877; +1 suite,
+  +26 tests).
+- Typechecks pass: `typecheck:server`, `typecheck:source`,
+  `typecheck:local-ai`. `typecheck:tests` has 5 pre-existing errors on
+  the base commit in untouched files (`agent-command-provider`,
+  `input-validation-routes`, `provider-status`, `providers-route`,
+  `api-origin`); verified identical before this pass, and no new errors
+  in touched files. ESLint clean on all touched source files.

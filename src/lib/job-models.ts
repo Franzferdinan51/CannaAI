@@ -51,6 +51,9 @@ export type VisionModelSource = 'settings' | 'env' | 'none';
  *   2. env LM_STUDIO_VISION_MODEL
  *   3. env LM_STUDIO_MODEL
  * When settings has no visionModel the result is exactly the old env pin.
+ * This is the settings → env prefix of resolveAnalyzeVisionModel below,
+ * which is why health (no request/stored context) agrees with analyze
+ * whenever a settings pick or an env pin exists.
  */
 export function resolveVisionModel(
   input?: unknown,
@@ -61,6 +64,80 @@ export function resolveVisionModel(
   const fromEnv = cleanModelId(env.LM_STUDIO_VISION_MODEL) || cleanModelId(env.LM_STUDIO_MODEL);
   if (fromEnv) return { model: fromEnv, source: 'env' };
   return { model: '', source: 'none' };
+}
+
+/**
+ * Unified analyze resolution (wave 59 pass 2): the ONE precedence the
+ * LM Studio adapter executes, so the adapter call and the analyze
+ * result-cache key can never diverge again.
+ *
+ *   vision: settings visionModel → env LM_STUDIO_VISION_MODEL →
+ *           env LM_STUDIO_MODEL → per-request model → stored lmStudio.model
+ *   chat:   settings chatModel → env LM_STUDIO_TEXT_MODEL →
+ *           env LM_STUDIO_MODEL → per-request model → stored lmStudio.model
+ *
+ * The adapter already implements settings → env pin → caller model for
+ * vision (an env pin overrides the caller), and passes the caller
+ * through for text. Analyze feeds this resolved value to the adapter
+ * as the caller model and uses the same value as the cache key, so
+ * execution and cache identity converge in every combination. The
+ * stored model ranks last on purpose: an env/deployment pin is an
+ * operator decision that outranks a stale saved provider field, and
+ * health (which has no request/stored context) reports exactly the
+ * settings → env prefix of this chain.
+ */
+export type AnalyzeModelSource = 'settings' | 'env' | 'request' | 'stored' | 'none';
+
+export interface AnalyzeModelContext {
+  requestModel?: unknown;
+  storedModel?: unknown;
+}
+
+export interface AnalyzeModelResolution {
+  model: string;
+  source: AnalyzeModelSource;
+}
+
+function resolveAnalyzeModel(
+  kind: 'vision' | 'chat',
+  input: unknown,
+  context: AnalyzeModelContext,
+  env: NodeJS.ProcessEnv,
+): AnalyzeModelResolution {
+  const picks = jobModelsFrom(input);
+  const fromSettings = kind === 'vision' ? picks.visionModel : picks.chatModel;
+  if (fromSettings) return { model: fromSettings, source: 'settings' };
+
+  const fromEnv = kind === 'vision'
+    ? cleanModelId(env.LM_STUDIO_VISION_MODEL) || cleanModelId(env.LM_STUDIO_MODEL)
+    : cleanModelId(env.LM_STUDIO_TEXT_MODEL) || cleanModelId(env.LM_STUDIO_MODEL);
+  if (fromEnv) return { model: fromEnv, source: 'env' };
+
+  const fromRequest = cleanModelId(context.requestModel);
+  if (fromRequest) return { model: fromRequest, source: 'request' };
+
+  const fromStored = cleanModelId(context.storedModel);
+  if (fromStored) return { model: fromStored, source: 'stored' };
+
+  return { model: '', source: 'none' };
+}
+
+/** Effective LM Studio vision model for one analyze request (see above). */
+export function resolveAnalyzeVisionModel(
+  input: unknown,
+  context: AnalyzeModelContext = {},
+  env: NodeJS.ProcessEnv = process.env,
+): AnalyzeModelResolution {
+  return resolveAnalyzeModel('vision', input, context, env);
+}
+
+/** Effective LM Studio chat model for a text-only analyze request. */
+export function resolveAnalyzeChatModel(
+  input: unknown,
+  context: AnalyzeModelContext = {},
+  env: NodeJS.ProcessEnv = process.env,
+): AnalyzeModelResolution {
+  return resolveAnalyzeModel('chat', input, context, env);
 }
 
 /** Chat job model when picked, otherwise the caller's provider default. */
@@ -103,6 +180,16 @@ export async function getPersistedJobModels(): Promise<JobModels> {
   }
   cache = { ...resolved, expiresAt: Date.now() + CACHE_TTL_MS };
   return resolved;
+}
+
+/**
+ * Seed the cache with in-memory picks after a memory-only save (the
+ * settings write failed, so reloading would discard the just-edited
+ * picks). The seed expires after the normal TTL, exactly like a
+ * database read, so a later successful persist takes over.
+ */
+export function seedPersistedJobModelsCache(input: unknown): void {
+  cache = { ...jobModelsFrom(input), expiresAt: Date.now() + CACHE_TTL_MS };
 }
 
 /** Test hook: drop the persisted-read cache so a new test sees fresh mocks. */
