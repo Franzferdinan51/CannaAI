@@ -154,6 +154,17 @@ let cache: JobModels & { expiresAt: number } = { ...EMPTY_JOB_MODELS, expiresAt:
 const CACHE_TTL_MS = 30000;
 const LOOKUP_TIMEOUT_MS = 750;
 
+// Memory-only override (pass 3): picks whose database save failed.
+// This slot has NO expiry. It is consulted before the TTL cache and
+// the database read, and is replaced only by a newer seed (another
+// explicit job-model update) or cleared by
+// `resetPersistedJobModelsCache()` — which the settings route calls
+// exactly when a save succeeds, so a later successful persist hands
+// control back to the normal TTL/database path. A TTL-bound seed
+// would expire back into the stale database value it was meant to
+// replace, silently discarding the owner's picks.
+let memoryOnlyOverride: JobModels | null = null;
+
 /**
  * Bounded persisted jobModels read (same pattern as lmstudio-settings):
  * a slow or missing database must never block or break a chat/vision call.
@@ -161,6 +172,9 @@ const LOOKUP_TIMEOUT_MS = 750;
  * the lookup timeout on every call.
  */
 export async function getPersistedJobModels(): Promise<JobModels> {
+  if (memoryOnlyOverride) {
+    return { ...memoryOnlyOverride };
+  }
   if (cache.expiresAt > Date.now()) {
     return { chatModel: cache.chatModel, visionModel: cache.visionModel, agentModel: cache.agentModel };
   }
@@ -183,16 +197,24 @@ export async function getPersistedJobModels(): Promise<JobModels> {
 }
 
 /**
- * Seed the cache with in-memory picks after a memory-only save (the
- * settings write failed, so reloading would discard the just-edited
- * picks). The seed expires after the normal TTL, exactly like a
- * database read, so a later successful persist takes over.
+ * Record in-memory picks after a memory-only save (the settings write
+ * failed, so reloading would discard the just-edited picks). The
+ * picks live in the non-expiring override slot (plus the ordinary
+ * cache, harmlessly), so they survive arbitrary cache-TTL expiries
+ * until a successful persist resets the cache — the settings route
+ * does exactly that — or a newer seed replaces them.
  */
 export function seedPersistedJobModelsCache(input: unknown): void {
-  cache = { ...jobModelsFrom(input), expiresAt: Date.now() + CACHE_TTL_MS };
+  memoryOnlyOverride = jobModelsFrom(input);
+  cache = { ...memoryOnlyOverride, expiresAt: Date.now() + CACHE_TTL_MS };
 }
 
-/** Test hook: drop the persisted-read cache so a new test sees fresh mocks. */
+/**
+ * Drop the persisted-read cache (and any memory-only override) so the
+ * next read reloads from the database. The settings route calls this
+ * after a successful persist; tests call it for isolation.
+ */
 export function resetPersistedJobModelsCache(): void {
+  memoryOnlyOverride = null;
   cache = { ...EMPTY_JOB_MODELS, expiresAt: 0 };
 }

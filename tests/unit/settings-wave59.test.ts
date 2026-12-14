@@ -217,6 +217,35 @@ describe('/api/settings wave 59: custom provider, providerHealth, jobModels', ()
       chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent',
     });
     expect(mockFindFirst.mock.calls.length).toBe(findFirstCalls);
+
+    // Pass 3: the memory-only picks must also survive past the normal
+    // 30s cache TTL instead of expiring back into the stale DB value.
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 3600_000);
+    try {
+      await expect(getPersistedJobModels()).resolves.toEqual({
+        chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent',
+      });
+      expect(mockFindFirst.mock.calls.length).toBe(findFirstCalls);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // A later successful save clears the override: normal DB-backed
+    // behavior resumes and the newly persisted picks are what reads see.
+    mockUpsert.mockResolvedValueOnce({ id: 7 });
+    mockFindFirst.mockResolvedValue({
+      id: 7,
+      config: { aiProvider: 'lm-studio', jobModels: { chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent' } },
+      updatedAt: new Date(),
+    });
+    const saved = await post({
+      action: 'update_job_models',
+      config: { chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent' },
+    });
+    expect((await saved.json()).persistence).toBe('database');
+    await expect(getPersistedJobModels()).resolves.toEqual({
+      chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent',
+    });
   });
 
 });

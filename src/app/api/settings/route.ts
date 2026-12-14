@@ -459,9 +459,10 @@ export async function POST(request: NextRequest) {
         const jobModelsPersisted = await persistSettings();
         // Let analyze/health/chat see the new picks immediately. On a
         // successful persist, reset so the next read reloads them from
-        // the database; on a memory-only save, seed the cache with the
-        // in-memory picks instead, or the reset would reload the old
-        // database picks and silently discard the edit.
+        // the database (and any memory-only override is cleared); on
+        // a memory-only save, seed the non-expiring override with the
+        // in-memory picks instead, or a later reload would discard
+        // the edit in favour of the stale database picks.
         if (jobModelsPersisted) {
           resetPersistedJobModelsCache();
         } else {

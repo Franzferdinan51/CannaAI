@@ -19,6 +19,17 @@ jest.mock('@/lib/ai-provider-hermes', () => ({
   executeWithHermes: jest.fn().mockRejectedValue(new Error('Hermes unavailable')),
 }));
 
+// Mocked so fallback-chain tests that reach OpenClaw fail cleanly
+// instead of leaking the real executor's async spawn ENOENT.
+jest.mock('@/lib/ai-provider-openclaw', () => ({
+  checkOpenClaw: jest.fn().mockResolvedValue({
+    isAvailable: false,
+    provider: 'openclaw',
+    reason: 'OpenClaw unavailable in tests',
+  }),
+  executeWithOpenClaw: jest.fn().mockRejectedValue(new Error('OpenClaw unavailable')),
+}));
+
 import {
   checkCustom,
   executeWithCustom,
@@ -85,7 +96,38 @@ describe('custom provider runtime wiring (wave 59 pass 2)', () => {
   });
 
   describe('detection', () => {
-    test('includes configured custom after the local providers; LM Studio stays primary when not selected', async () => {
+    test('unselected configured custom appears in no detection chain; LM Studio stays primary (pass 3 gate)', async () => {
+      // storedSettings() defaults to aiProvider 'lm-studio' with a
+      // configured custom endpoint: configured but NOT selected.
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: [{ id: 'local-chat-model' }] }),
+      });
+
+      const result = await detectAvailableProviders();
+
+      expect(result.all.find((r: any) => r.provider === 'custom')).toBeUndefined();
+      expect(result.fallback.find((r: any) => r.provider === 'custom')).toBeUndefined();
+      expect(result.primary.provider).toBe('lmstudio');
+    });
+
+    test('unselected unconfigured custom is absent from detection entirely', async () => {
+      mockFindFirst.mockResolvedValue(storedSettings({
+        custom: { baseUrl: '', apiKey: '', model: '' },
+      }));
+      (global.fetch as jest.Mock).mockRejectedValue(new Error('Connection refused'));
+
+      const result = await detectAvailableProviders();
+
+      expect(result.all.find((r: any) => r.provider === 'custom')).toBeUndefined();
+      expect(result.primary.provider).toBe('fallback');
+    });
+
+    test('selected but unconfigured custom is reported unavailable, never primary', async () => {
+      mockFindFirst.mockResolvedValue(storedSettings({
+        aiProvider: 'custom',
+        custom: { baseUrl: '', apiKey: '', model: '' },
+      }));
       (global.fetch as jest.Mock).mockResolvedValue({
         ok: true,
         json: async () => ({ data: [{ id: 'local-chat-model' }] }),
@@ -94,24 +136,8 @@ describe('custom provider runtime wiring (wave 59 pass 2)', () => {
       const result = await detectAvailableProviders();
 
       const custom = result.all.find((r: any) => r.provider === 'custom');
-      expect(custom).toEqual(expect.objectContaining({ isAvailable: true }));
-      expect(result.primary.provider).toBe('lmstudio');
-      // Custom sits after lmstudio/openclaw/hermes in the reported order.
-      const order = result.all.map((r: any) => r.provider);
-      expect(order.indexOf('custom')).toBeGreaterThan(order.indexOf('hermes'));
-    });
-
-    test('excludes custom availability when it is not configured', async () => {
-      mockFindFirst.mockResolvedValue(storedSettings({
-        custom: { baseUrl: '', apiKey: '', model: '' },
-      }));
-      (global.fetch as jest.Mock).mockRejectedValue(new Error('Connection refused'));
-
-      const result = await detectAvailableProviders();
-
-      const custom = result.all.find((r: any) => r.provider === 'custom');
       expect(custom).toEqual(expect.objectContaining({ isAvailable: false }));
-      expect(result.primary.provider).toBe('fallback');
+      expect(result.primary.provider).toBe('lmstudio');
     });
 
     test('persisted active custom becomes the detection primary', async () => {
@@ -125,6 +151,7 @@ describe('custom provider runtime wiring (wave 59 pass 2)', () => {
 
       expect(result.primary.provider).toBe('custom');
       expect(result.primary.isAvailable).toBe(true);
+      expect(result.all[0].provider).toBe('custom');
     });
   });
 
@@ -248,6 +275,49 @@ describe('custom provider runtime wiring (wave 59 pass 2)', () => {
       expect(result.result).toBe('custom first');
       const firstUrl = (global.fetch as jest.Mock).mock.calls[0][0];
       expect(firstUrl).toBe(`${CUSTOM_BASE}/chat/completions`);
+    });
+
+    test('unselected custom is never attempted, even when every local provider fails (pass 3 gate)', async () => {
+      // Configured custom endpoint would succeed — but it is NOT the
+      // selected provider (storedSettings defaults to lm-studio), and
+      // the local-only lock is on. It must receive no traffic at all.
+      (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+        if (String(url).startsWith(CUSTOM_BASE)) {
+          return { ok: true, json: async () => ({ choices: [{ message: { content: 'custom should not run' } }] }) };
+        }
+        throw new Error('Connection refused');
+      });
+
+      let caught: any;
+      try {
+        await executeAIWithFallback([{ role: 'user', content: 'hi' }], { image: 'data:image/png;base64,raw' });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeDefined();
+      expect(caught.attemptedProviders).not.toContain('custom');
+      const urls = (global.fetch as jest.Mock).mock.calls.map((call: any[]) => String(call[0]));
+      expect(urls.some((url: string) => url.startsWith(CUSTOM_BASE))).toBe(false);
+    });
+
+    test('explicit primaryProvider custom still selects it for that call when unselected persistently', async () => {
+      (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+        if (String(url).startsWith(CUSTOM_BASE)) {
+          return { ok: true, json: async () => ({ choices: [{ message: { content: 'explicit custom' } }] }) };
+        }
+        throw new Error('Connection refused');
+      });
+
+      const result = await executeAIWithFallback(
+        [{ role: 'user', content: 'hi' }],
+        { primaryProvider: 'custom' },
+      );
+
+      expect(result.provider).toBe('custom');
+      expect(result.result).toBe('explicit custom');
+      const firstUrl = (global.fetch as jest.Mock).mock.calls[0][0];
+      expect(String(firstUrl)).toBe(`${CUSTOM_BASE}/chat/completions`);
     });
   });
 });

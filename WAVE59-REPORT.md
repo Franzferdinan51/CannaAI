@@ -308,3 +308,83 @@ the just-saved picks until the normal 30 s TTL expires.
   `input-validation-routes`, `provider-status`, `providers-route`,
   `api-origin`); verified identical before this pass, and no new errors
   in touched files. ESLint clean on all touched source files.
+
+## Pass 3 — Codex re-review fixes (findings 2 and 3 confirmed fixed)
+
+Codex's re-review confirmed pass-2 findings 2 and 3 fixed and raised
+one High and one Medium on the pass-2 work. Both are fixed below.
+Adapter, config, priming, and the unified vision resolution are
+unchanged; this pass is chain membership and cache lifetime only.
+
+### Fix A (High) — unselected custom endpoint never receives traffic
+
+Pass 2 put `custom` in the default detection/fallback chain
+regardless of selection, and the local-only filter kept it (it is not
+in `CLOUD_AI_PROVIDERS`), so a failing LM Studio/OpenClaw/Hermes call
+could fall back to a configured-but-unselected custom base URL —
+prompts/images sent to an endpoint the owner did not choose,
+bypassing the local-only lock's intent. In
+`src/lib/ai-provider-detection.ts` custom now participates only on
+explicit selection:
+
+- Detection (`detectAvailableProviders`): the persisted active
+  provider is read up front; when it is not `custom`, custom is not
+  probed and its entry is removed from the reported chain entirely —
+  no primary, no fallback, no status entry. When `custom` is
+  selected and configured it stays and is promoted to primary
+  (pass-2 behavior, including the `fastLocal` shortcut); selected
+  but unconfigured is reported unavailable and never primary.
+- Execution (`executeAIWithFallback`): custom is pruned from the
+  chain before any promotion unless this call explicitly selects it
+  — persisted `aiProvider === 'custom'` with a configured endpoint
+  (then it is tried first, as pass 2), or a per-request
+  `primaryProvider: 'custom'` (promoted to first for that call
+  only). The local-only lock and the pinned `lmStudioOnly` path
+  still win over both, so neither can resurrect an unselected (or
+  any) custom endpoint on a pinned vision request.
+
+### Fix B (Medium) — memory-only job picks no longer expire to stale DB
+
+Pass 2 seeded the job-models cache on a failed `update_job_models`
+save, but with the ordinary 30 s TTL: after expiry,
+`getPersistedJobModels()` reloaded the stale database value and the
+picks silently reverted. In `src/lib/job-models.ts` the seed now
+lands in a distinct non-expiring `memoryOnlyOverride` slot that
+`getPersistedJobModels()` consults before the TTL cache and the
+database read. It is replaced only by a newer seed (another explicit
+job-model update) or cleared by `resetPersistedJobModelsCache()` —
+which the settings route already calls exactly when an
+`update_job_models` save succeeds — so a failed save's picks survive
+indefinitely across cache expiries and the next successful save
+resumes normal TTL/database behavior.
+
+### Tests (pass 3)
+
+- `tests/unit/ai-provider-custom.test.ts`: unselected configured
+  custom appears in no detection chain (`all`/`fallback` absent, LM
+  Studio primary) and selected-but-unconfigured custom is reported
+  unavailable, never primary; persisted-active custom is first in
+  detection order; in execution, unselected custom is never
+  attempted (no fetch to its base URL, absent from
+  `attemptedProviders`) even when every local provider fails under
+  the local-only lock, while explicit `primaryProvider: 'custom'`
+  still selects it first for that call. (OpenClaw is module-mocked
+  here so the chain reaching it fails cleanly.)
+- `tests/unit/job-models.test.ts`: memory-only picks survive a
+  simulated jump past the 30 s TTL (advanced `Date.now`, no sleep)
+  with no database read; the successful-persist reset clears the
+  override and DB values resume; a newer seed replaces the override.
+- `tests/unit/settings-wave59.test.ts`: the failed-save test now
+  also advances past the TTL and then performs a later successful
+  `update_job_models` save, asserting `persistence: 'database'` and
+  DB-backed reads afterwards.
+- `tests/unit/lmstudio-local-regressions.test.ts`: expected
+  detection list is now the five live providers while custom is
+  unselected.
+
+### Verification (pass 3)
+
+- Full suite: 106 suites / 909 tests pass.
+- Typechecks pass: `typecheck:server`, `typecheck:source`, and
+  frontend `npm run typecheck:frontend`. ESLint clean on all touched
+  files.

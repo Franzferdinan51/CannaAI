@@ -186,6 +186,47 @@ describe('getPersistedJobModels (wave 59)', () => {
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
+  test('memory-only picks survive indefinitely past the 30s TTL (pass 3: no expiry into stale DB)', async () => {
+    // Database still holds the old picks the failed save never replaced.
+    mockFindFirst.mockResolvedValue({
+      config: { jobModels: { chatModel: 'stale-chat', visionModel: 'stale-vision', agentModel: 'stale-agent' } },
+    });
+    seedPersistedJobModelsCache({ chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent' });
+
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 3600_000);
+    try {
+      await expect(getPersistedJobModels()).resolves.toEqual({
+        chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent',
+      });
+      expect(mockFindFirst).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  test('successful persist (reset) clears the memory-only override; normal DB/TTL behavior resumes', async () => {
+    seedPersistedJobModelsCache({ chatModel: 'memory-chat', visionModel: 'memory-vision', agentModel: 'memory-agent' });
+    // What the settings route does after a successful persistSettings().
+    resetPersistedJobModelsCache();
+
+    mockFindFirst.mockResolvedValueOnce({
+      config: { jobModels: { chatModel: 'saved-chat', visionModel: 'saved-vision', agentModel: 'saved-agent' } },
+    });
+    await expect(getPersistedJobModels()).resolves.toEqual({
+      chatModel: 'saved-chat', visionModel: 'saved-vision', agentModel: 'saved-agent',
+    });
+    expect(mockFindFirst).toHaveBeenCalledTimes(1);
+  });
+
+  test('a newer memory-only seed replaces the previous override', async () => {
+    seedPersistedJobModelsCache({ chatModel: 'first-chat', visionModel: '', agentModel: '' });
+    seedPersistedJobModelsCache({ chatModel: 'second-chat', visionModel: 'second-vision', agentModel: '' });
+    await expect(getPersistedJobModels()).resolves.toEqual({
+      chatModel: 'second-chat', visionModel: 'second-vision', agentModel: '',
+    });
+    expect(mockFindFirst).not.toHaveBeenCalled();
+  });
+
   test('missing settings or section yields empty picks, never throws', async () => {
     mockFindFirst.mockResolvedValueOnce(null);
     await expect(getPersistedJobModels()).resolves.toEqual({
