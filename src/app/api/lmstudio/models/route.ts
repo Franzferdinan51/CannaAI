@@ -8,6 +8,15 @@ import { getLMStudioApiKey } from '@/lib/ai-provider-lmstudio';
 import { normalizeRemoteModels } from '@/lib/lmstudio-models';
 import { prisma } from '@/lib/prisma';
 import { getLogger } from '@/lib/logger';
+import { isMaskedValue } from '@/lib/settings-security';
+
+// A masked placeholder (from a GET /api/settings response) is never a real
+// credential: treat it as absent so stored/env keys win instead of 401ing.
+function usableApiKey(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed && !isMaskedValue(trimmed) ? trimmed : '';
+}
 
 const log = getLogger().child({ tag: '[LMSTUDIO-MODELS]' });
 const execAsync = promisify(exec);
@@ -53,7 +62,7 @@ async function getRemoteLMStudioConfig(urlOverride?: string, apiKeyOverride?: st
   if (urlOverride?.trim()) {
     return buildLMStudioConfig({
       urlOverride,
-      apiKey: apiKeyOverride?.trim() || process.env.LM_STUDIO_API_KEY || getLMStudioApiKey(),
+      apiKey: usableApiKey(apiKeyOverride) || usableApiKey(process.env.LM_STUDIO_API_KEY) || getLMStudioApiKey(),
     });
   }
 
@@ -70,13 +79,13 @@ async function getRemoteLMStudioConfig(urlOverride?: string, apiKeyOverride?: st
     );
     const storedConfig = stored?.config as { lmStudio?: { url?: unknown; apiKey?: unknown } } | null;
     storedUrl = typeof storedConfig?.lmStudio?.url === 'string' ? storedConfig.lmStudio.url.trim() : '';
-    storedApiKey = typeof storedConfig?.lmStudio?.apiKey === 'string' ? storedConfig.lmStudio.apiKey.trim() : '';
+    storedApiKey = usableApiKey(storedConfig?.lmStudio?.apiKey);
   } catch {
     // Settings persistence is optional for static/development installs.
   }
 
   const configuredUrl = process.env.LM_STUDIO_URL || process.env.LM_STUDIO_BASE_URL || storedUrl || fileUrl;
-  const configuredKey = apiKeyOverride?.trim() || storedApiKey || process.env.LM_STUDIO_API_KEY || getLMStudioApiKey();
+  const configuredKey = usableApiKey(apiKeyOverride) || storedApiKey || usableApiKey(process.env.LM_STUDIO_API_KEY) || getLMStudioApiKey();
   const configPath = process.env.OPENCLAW_CONFIG_PATH ||
     (process.env.HOME ? path.join(process.env.HOME, '.openclaw', 'openclaw.json') : '');
 
@@ -91,7 +100,7 @@ async function getRemoteLMStudioConfig(urlOverride?: string, apiKeyOverride?: st
         configuredUrl,
         fileUrl,
         providerUrl,
-        apiKey: configuredKey || provider?.apiKey,
+        apiKey: configuredKey || usableApiKey(provider?.apiKey) || undefined,
       });
     }
   } catch (error) {

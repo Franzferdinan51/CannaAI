@@ -37,6 +37,7 @@ export interface AgentProviderConfig {
   apiKey?: string;
   model: string;
   baseUrl: string;
+  transport?: string;
   connected: boolean;
   managedAuth: boolean;
   description?: string;
@@ -247,6 +248,7 @@ export interface SettingsAPIResponse {
   error?: string;
   message?: string;
   recordId?: string;
+  persistence?: 'database' | 'memory' | string;
 }
 
 export interface TestConnectionResponse {
@@ -299,6 +301,7 @@ export interface LMStudioSummary {
 // UI State Types
 export interface SettingsUIState {
   isLoading: boolean;
+  isLoadingProviderModels: boolean;
   isLoadingLMStudio: boolean;
   isSaving: boolean;
   isTesting: boolean;

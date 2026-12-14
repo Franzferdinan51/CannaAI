@@ -35,7 +35,7 @@ interface ProviderEntry {
 
 // Normalize the /api/ai/providers merged view into what the panel renders.
 function normalize(p: ProviderEntry) {
-  const healthy = p.healthy ?? p.status === 'available' ?? p.liveDetection?.available ?? false;
+  const healthy = p.healthy ?? (p.status ? p.status === 'available' : undefined) ?? p.liveDetection?.available ?? false;
   const caps = p.capabilities || p.config || {};
   const model = p.model || p.models?.[0]?.id || p.models?.[0]?.name || '';
   // Fall back to the first detected model (e.g. LM Studio's loaded model).

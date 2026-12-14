@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import * as Select from '@radix-ui/react-select';
 import {
@@ -38,6 +38,7 @@ const AIProviderCard: React.FC = () => {
     testResult,
     availableModels,
     switchProvider,
+    setSelectedProvider,
     updateProviderConfig,
     testProviderConnection,
     loadProviderModels,
@@ -144,7 +145,7 @@ const AIProviderCard: React.FC = () => {
       color: 'emerald',
       configPath: 'openclaw',
       needsApiKey: false,
-      baseUrl: 'openclaw://local',
+      baseUrl: 'openclaw://gateway/acp',
     },
     {
       id: 'hermes',
@@ -155,7 +156,7 @@ const AIProviderCard: React.FC = () => {
       color: 'orange',
       configPath: 'hermes',
       needsApiKey: false,
-      baseUrl: 'hermes://local',
+      baseUrl: 'http://127.0.0.1:8642/v1',
     },
     {
       id: 'anthropic',
@@ -171,17 +172,38 @@ const AIProviderCard: React.FC = () => {
     },
   ];
 
+  // Re-seed local card configs only on first mount or when that provider's
+  // saved config actually changed, so unsaved typing in other cards
+  // survives an unrelated settings update.
+  const seededConfigsRef = useRef<Record<string, string> | null>(null);
   useEffect(() => {
     if (settings) {
       const configs: Record<string, any> = {};
+      const seeded = seededConfigsRef.current || {};
       providers.forEach(provider => {
-        configs[provider.id] = (settings as any)[provider.configPath];
+        const saved = (settings as any)[provider.configPath];
+        const fingerprint = JSON.stringify(saved ?? null);
+        if (seeded[provider.id] !== fingerprint) {
+          configs[provider.id] = saved;
+        }
+        seeded[provider.id] = fingerprint;
       });
-      setLocalConfigs(configs);
+      seededConfigsRef.current = seeded;
+      if (Object.keys(configs).length > 0) {
+        setLocalConfigs(prev => ({ ...prev, ...configs }));
+      }
     }
+    // providers is a static list recreated per render; settings is the trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings]);
 
-  const handleProviderSelect = async (providerId: AIProviderType) => {
+  // Card click only selects/expands a provider for editing. Switching the
+  // active provider is the explicit "Set as active" control below.
+  const handleProviderSelect = (providerId: AIProviderType) => {
+    setSelectedProvider(providerId);
+  };
+
+  const handleSetActive = async (providerId: AIProviderType) => {
     await switchProvider(providerId);
   };
 
@@ -379,6 +401,7 @@ const AIProviderCard: React.FC = () => {
             const config = localConfigs[provider.id] || {};
             const colors = getColorClasses(provider.color);
             const isSelected = selectedProvider === provider.id;
+            const isActive = settings?.aiProvider === provider.id;
 
             return (
               <motion.div
@@ -395,18 +418,18 @@ const AIProviderCard: React.FC = () => {
                 tabIndex={0}
                 aria-pressed={isSelected}
                 onClick={(event) => {
-                  // Keep card selection from hijacking nested form controls.
-                  // Inputs, selectors, links, and action buttons own their
-                  // clicks and must not switch the active provider.
+                  // Card click only expands this card for editing; it never
+                  // switches the active provider. Nested form controls own
+                  // their clicks.
                   const target = event.target as HTMLElement;
                   if (target.closest('button, input, textarea, select, [role="combobox"], a')) return;
-                  void handleProviderSelect(provider.id);
+                  handleProviderSelect(provider.id);
                 }}
                 onKeyDown={(event) => {
                   if (event.target !== event.currentTarget) return;
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
-                    void handleProviderSelect(provider.id);
+                    handleProviderSelect(provider.id);
                   }
                 }}
               >
@@ -426,6 +449,28 @@ const AIProviderCard: React.FC = () => {
 
                 {/* Description */}
                 <p className="text-sm text-white/45 mb-4 leading-relaxed">{provider.description}</p>
+
+                {/* Active-provider state: badge when active, explicit switch otherwise */}
+                <div className="mb-4">
+                  {isActive ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300/40 bg-emerald-400/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                      <CheckCircle className="w-3 h-3" />
+                      Active provider
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleSetActive(provider.id);
+                      }}
+                      disabled={isSaving}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] font-semibold text-white/70 hover:border-emerald-300/40 hover:text-emerald-300 transition-colors disabled:opacity-50"
+                    >
+                      Set as active
+                    </button>
+                  )}
+                </div>
 
                 {/* Configuration Form */}
                 {isSelected && (

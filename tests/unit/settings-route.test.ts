@@ -175,4 +175,51 @@ describe('/api/settings durability', () => {
       models: [expect.objectContaining({ id: 'lan-local-model' })],
     }));
   });
+
+  test('update_provider returns the mapped lmStudio section, masked (wave 57 #4)', async () => {
+    const response = await POST(new Request('http://localhost/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'update_provider',
+        provider: 'lm-studio',
+        config: { model: 'wave57-model', apiKey: 'sk-live-secret' },
+      }),
+      headers: { 'content-type': 'application/json' },
+    }) as any);
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.persistence).toBe('database');
+    expect(body.settings).toEqual(expect.objectContaining({
+      model: 'wave57-model',
+      apiKey: 'sk-***cret',
+    }));
+  });
+
+  test('update_provider returns the mapped openRouter section (wave 57 #4)', async () => {
+    const response = await POST(new Request('http://localhost/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'update_provider',
+        provider: 'openrouter',
+        config: { model: 'wave57-or-model', apiKey: 'or-live-secret' },
+      }),
+      headers: { 'content-type': 'application/json' },
+    }) as any);
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.settings).toEqual(expect.objectContaining({
+      model: 'wave57-or-model',
+      apiKey: 'or-***cret',
+    }));
+  });
+
+  test('settings payload no longer contains a bailian section (wave 57 #8)', async () => {
+    const response = await GET();
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.settings.bailian).toBeUndefined();
+  });
 });

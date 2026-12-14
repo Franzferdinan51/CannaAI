@@ -19,6 +19,23 @@ const SETTINGS_INIT_TIMEOUT_MS = 15000;
 // healthy provider as a network failure.
 const LOCAL_PROVIDER_TIMEOUT_MS = 60000;
 
+// Mirrors the backend mask (settings-security.ts): a masked placeholder
+// seeded from a GET response must never be sent back as a real credential.
+function isMaskedValue(value: string): boolean {
+  return value === '********' || (value.length > 7 && value.includes('***'));
+}
+
+/**
+ * Save responses carry `persistence: 'database' | 'memory'`. Memory-only
+ * means the database write failed/timed out and the change is lost on
+ * restart — surface that instead of letting the UI toast success.
+ */
+function assertPersisted(data: SettingsAPIResponse, label: string): void {
+  if (data?.persistence && data.persistence !== 'database') {
+    throw new Error(`${label} saved in memory only — database persistence failed, so it will be lost on restart.`);
+  }
+}
+
 class SettingsAPIClient {
   private api = axios.create({
     baseURL: API_BASE_URL,
@@ -98,6 +115,7 @@ class SettingsAPIClient {
       if (!response.data.success) {
         throw new Error(response.data.error || 'Failed to switch provider');
       }
+      assertPersisted(response.data, 'Provider switch');
     } catch (error) {
       getLogger().error('failed_to_switch_provider', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error switching provider');
@@ -118,6 +136,7 @@ class SettingsAPIClient {
       if (!response.data.success) {
         throw new Error(response.data.error || 'Failed to update provider config');
       }
+      assertPersisted(response.data, 'Provider settings');
     } catch (error) {
       getLogger().error('failed_to_update_provider_config', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error updating provider config');
@@ -173,6 +192,7 @@ class SettingsAPIClient {
       if (!response.data.success) {
         throw new Error(response.data.error || 'Failed to update notification settings');
       }
+      assertPersisted(response.data, 'Notification settings');
     } catch (error) {
       getLogger().error('failed_to_update_notification_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error updating notification settings');
@@ -192,6 +212,7 @@ class SettingsAPIClient {
       if (!response.data.success) {
         throw new Error(response.data.error || 'Failed to update unit settings');
       }
+      assertPersisted(response.data, 'Unit settings');
     } catch (error) {
       getLogger().error('failed_to_update_unit_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error updating unit settings');
@@ -207,9 +228,10 @@ class SettingsAPIClient {
       // Model discovery can wake a JIT-loaded local model. Match the server
       // probe budget so a healthy LM Studio instance is not reported as a
       // browser network error at exactly 20 seconds.
+      const trimmedKey = apiKey?.trim();
       const response: AxiosResponse<LMStudioResponse> = await this.api.get(`/api/lmstudio/models${searchUrl}`, {
         timeout: LOCAL_PROVIDER_TIMEOUT_MS,
-        ...(apiKey?.trim() ? { headers: { 'X-LM-Studio-API-Key': apiKey.trim() } } : {}),
+        ...(trimmedKey && !isMaskedValue(trimmedKey) ? { headers: { 'X-LM-Studio-API-Key': trimmedKey } } : {}),
       });
 
       return response.data;
@@ -272,57 +294,60 @@ class SettingsAPIClient {
    */
   async batchUpdateSettings(updates: Partial<Settings>): Promise<void> {
     try {
-      // This would need to be implemented on the backend
-      // For now, we'll update each section separately
-      const promises: Promise<void>[] = [];
+      // Updates are sent sequentially: the settings are saved against one
+      // mutable server-side object, so parallel POSTs can race and drop
+      // sections. Thunks keep earlier sections from starting early.
+      const tasks: Array<() => Promise<void>> = [];
 
       if (updates.notifications) {
-        promises.push(this.updateNotificationSettings(updates.notifications));
+        tasks.push(() => this.updateNotificationSettings(updates.notifications!));
       }
 
       if (updates.units) {
-        promises.push(this.updateUnitSettings(updates.units));
+        tasks.push(() => this.updateUnitSettings(updates.units!));
       }
 
       for (const section of ['system', 'display', 'data', 'integrations'] as const) {
         if (updates[section]) {
-          promises.push(this.updateSettingsSection(section, updates[section]));
+          tasks.push(() => this.updateSettingsSection(section, updates[section]));
         }
       }
 
       // Handle provider updates
       if (updates.aiProvider) {
-        promises.push(this.switchProvider(updates.aiProvider));
+        tasks.push(() => this.switchProvider(updates.aiProvider!));
       }
       if (updates.lmStudio) {
-        promises.push(this.updateProviderConfig('lm-studio', updates.lmStudio));
+        tasks.push(() => this.updateProviderConfig('lm-studio', updates.lmStudio!));
       }
       if (updates.openRouter) {
-        promises.push(this.updateProviderConfig('openrouter', updates.openRouter));
+        tasks.push(() => this.updateProviderConfig('openrouter', updates.openRouter!));
       }
       if (updates.openai) {
-        promises.push(this.updateProviderConfig('openai', updates.openai));
+        tasks.push(() => this.updateProviderConfig('openai', updates.openai!));
       }
       if (updates.gemini) {
-        promises.push(this.updateProviderConfig('gemini', updates.gemini));
+        tasks.push(() => this.updateProviderConfig('gemini', updates.gemini!));
       }
       if (updates.groq) {
-        promises.push(this.updateProviderConfig('groq', updates.groq));
+        tasks.push(() => this.updateProviderConfig('groq', updates.groq!));
       }
       if (updates.anthropic) {
-        promises.push(this.updateProviderConfig('anthropic', updates.anthropic));
+        tasks.push(() => this.updateProviderConfig('anthropic', updates.anthropic!));
       }
       if (updates.grok) {
-        promises.push(this.updateProviderConfig('grok', updates.grok));
+        tasks.push(() => this.updateProviderConfig('grok', updates.grok!));
       }
       if (updates.openclaw) {
-        promises.push(this.updateProviderConfig('openclaw', updates.openclaw));
+        tasks.push(() => this.updateProviderConfig('openclaw', updates.openclaw!));
       }
       if (updates.hermes) {
-        promises.push(this.updateProviderConfig('hermes', updates.hermes));
+        tasks.push(() => this.updateProviderConfig('hermes', updates.hermes!));
       }
 
-      await Promise.all(promises);
+      for (const task of tasks) {
+        await task();
+      }
     } catch (error) {
       getLogger().error('failed_to_batch_update_settings', { error: error instanceof Error ? error.message : 'unknown' });
       throw error instanceof Error ? error : new Error('Unknown error batch updating settings');
@@ -337,6 +362,7 @@ class SettingsAPIClient {
     if (!response.data.success) {
       throw new Error(response.data.error || `Failed to update ${section} settings`);
     }
+    assertPersisted(response.data, `${section} settings`);
   }
 
   /**

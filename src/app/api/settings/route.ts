@@ -81,11 +81,6 @@ const defaultSettings = {
     model: process.env.ANTHROPIC_MODEL || 'claude-3-5-sonnet-20241022',
     baseUrl: process.env.ANTHROPIC_BASE_URL || 'https://ai.gigamind.dev/claude-code'
   },
-  bailian: {
-    apiKey: process.env.ALIBABA_API_KEY || '',
-    model: process.env.QWEN_MODEL || 'qwen-vl-max-latest',
-    baseUrl: process.env.QWEN_BASE_URL || 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'
-  },
   notifications: {
     enabled: true,
     sound: false,
@@ -95,6 +90,19 @@ const defaultSettings = {
     temperature: 'fahrenheit',
     weight: 'grams'
   }
+};
+
+// Provider ids used by the API map to settings-object keys.
+const PROVIDER_SETTINGS_KEYS: Record<string, string> = {
+  'lm-studio': 'lmStudio',
+  openrouter: 'openRouter',
+  openai: 'openai',
+  gemini: 'gemini',
+  groq: 'groq',
+  anthropic: 'anthropic',
+  grok: 'grok',
+  openclaw: 'openclaw',
+  hermes: 'hermes',
 };
 
 let settings: any = { ...defaultSettings };
@@ -123,6 +131,9 @@ async function loadSettings(): Promise<void> {
     );
     if (stored?.config && typeof stored.config === 'object' && !Array.isArray(stored.config)) {
       settings = safeMergeSettings(defaultSettings, stored.config);
+      // Older stored blobs may still carry the removed bailian section;
+      // drop it so it does not resurrect a dead provider on load.
+      delete settings.bailian;
       if (settings.lmStudio?.model === 'llama-3-8b-instruct') {
         settings.lmStudio.model = '';
       }
@@ -218,32 +229,21 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        if (provider === 'lm-studio') {
-          settings.lmStudio = safeMergeSettings(settings.lmStudio, config);
-        } else if (provider === 'openrouter') {
-          settings.openRouter = safeMergeSettings(settings.openRouter, config);
-        } else if (provider === 'openai') {
-          settings.openai = safeMergeSettings(settings.openai, config);
-        } else if (provider === 'gemini') {
-          settings.gemini = safeMergeSettings(settings.gemini, config);
-        } else if (provider === 'groq') {
-          settings.groq = safeMergeSettings(settings.groq, config);
-        } else if (provider === 'anthropic') {
-          settings.anthropic = safeMergeSettings(settings.anthropic, config);
-        } else if (['grok', 'openclaw', 'hermes'].includes(provider)) {
-          settings[provider] = safeMergeSettings(settings[provider], config);
-        } else {
+        const settingsKey = PROVIDER_SETTINGS_KEYS[provider];
+        if (!settingsKey) {
           return NextResponse.json(
             { error: 'Invalid provider' },
             { status: 400 }
           );
         }
 
+        settings[settingsKey] = safeMergeSettings(settings[settingsKey], config);
+
         const providerPersisted = await persistSettings();
         return NextResponse.json({
           success: true,
           message: `${provider} settings updated successfully`,
-          settings: maskSettings(settings[provider]),
+          settings: maskSettings(settings[settingsKey]),
           persistence: providerPersisted ? 'database' : 'memory'
         });
 

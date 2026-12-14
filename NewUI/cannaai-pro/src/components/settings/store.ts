@@ -90,14 +90,16 @@ const createDefaultSettings = (): Settings => ({
   },
   openclaw: {
     model: '',
-    baseUrl: 'openclaw://local',
+    baseUrl: 'openclaw://gateway/acp',
+    transport: 'acp',
     connected: false,
     managedAuth: true,
     description: 'Uses the connected OpenClaw agent and its active provider',
   },
   hermes: {
     model: '',
-    baseUrl: 'hermes://local',
+    baseUrl: 'http://127.0.0.1:8642/v1',
+    transport: 'hermes-api-server',
     connected: false,
     managedAuth: true,
     description: 'Uses the connected Hermes Agent and its active provider',
@@ -138,7 +140,7 @@ const createDefaultSettings = (): Settings => ({
     ],
   },
   units: {
-    temperature: 'celsius',
+    temperature: 'fahrenheit',
     weight: 'grams',
     distance: 'centimeters',
     pressure: 'psi',
@@ -237,6 +239,7 @@ export const useSettingsStore = create<SettingsStore>()(
         availableModels: {} as Record<AIProviderType, AIModel[]>,
         lmStudioData: null,
         isLoading: false,
+        isLoadingProviderModels: false,
         isLoadingLMStudio: false,
         isSaving: false,
         isTesting: false,
@@ -399,18 +402,18 @@ export const useSettingsStore = create<SettingsStore>()(
         },
 
         loadProviderModels: async (provider, config) => {
-          set({ isLoading: true, error: '' });
+          set({ isLoadingProviderModels: true, error: '' });
           try {
             const response = await settingsAPI.getProviderModels(provider, config);
             const { availableModels } = get();
             set({
               availableModels: { ...availableModels, [provider]: response.models },
-              isLoading: false
+              isLoadingProviderModels: false
             });
           } catch (error) {
             set({
               error: error instanceof Error ? error.message : 'Failed to load models',
-              isLoading: false
+              isLoadingProviderModels: false
             });
           }
         },

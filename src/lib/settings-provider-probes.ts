@@ -2,6 +2,57 @@ import { refreshProviderHealth } from '@/lib/ai-provider-detection';
 import { providerAuthStatus } from '@/lib/provider-auth';
 import { getLMStudioApiKey } from '@/lib/ai-provider-lmstudio';
 import { createTimeoutSignal } from '@/lib/abort-signal';
+import { isMaskedValue } from '@/lib/settings-security';
+
+// Provider probe ids ('lm-studio', 'openrouter', ...) map to settings keys.
+const PROVIDER_SETTINGS_KEYS: Record<string, string> = {
+  'lm-studio': 'lmStudio',
+  openrouter: 'openRouter',
+  openai: 'openai',
+  gemini: 'gemini',
+  groq: 'groq',
+  anthropic: 'anthropic',
+  grok: 'grok',
+  openclaw: 'openclaw',
+  hermes: 'hermes',
+};
+
+/** A credential is usable only when non-empty and not a masked placeholder. */
+function usableSecret(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed && !isMaskedValue(trimmed) ? trimmed : undefined;
+}
+
+function usableText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+/**
+ * Merge a caller's unsaved card config over the saved settings section.
+ * Non-empty override fields win; a masked or empty override apiKey is
+ * treated as absent (the card was seeded from a masked GET response), so
+ * it falls back to the saved key instead of being sent as a credential.
+ */
+function resolveProviderConfig(settings: any, provider: string, configOverride?: Record<string, any>): Record<string, any> {
+  const key = PROVIDER_SETTINGS_KEYS[provider] || provider;
+  const saved = (settings?.[key] && typeof settings[key] === 'object') ? settings[key] : {};
+  const override = configOverride && typeof configOverride === 'object' ? configOverride : {};
+  return {
+    ...saved,
+    ...override,
+    apiKey: usableSecret(override.apiKey) || usableSecret(saved.apiKey) || '',
+    baseUrl: usableText(override.baseUrl) || usableText(saved.baseUrl) || saved.baseUrl || '',
+    url: usableText(override.url) || usableText(saved.url) || saved.url || '',
+    model: usableText(override.model) || usableText(saved.model) || saved.model || '',
+  };
+}
+
+function modelsUrl(baseUrl: string): string {
+  return `${String(baseUrl).replace(/\/+$/, '')}/models`;
+}
 
 // LM Studio may be waking a JIT-loaded model or a local vision server while
 // answering its catalog probe. Keep the request bounded without converting
@@ -35,14 +86,12 @@ export async function getProviderModels(settings: any, provider: string, configO
     }
     if (provider === 'lm-studio') {
       // Get LM Studio models - doesn't need API key
-      const lmStudioConfig = configOverride && typeof configOverride === 'object'
-        ? configOverride
-        : settings.lmStudio;
+      const lmStudioConfig = resolveProviderConfig(settings, 'lm-studio', configOverride);
       const baseUrl = String(lmStudioConfig.url || 'http://localhost:1234')
         .replace(/\/(?:api\/)?v1\/?$/i, '')
         .replace(/\/api\/?$/i, '')
         .replace(/\/$/, '');
-      const apiKey = lmStudioConfig.apiKey || getLMStudioApiKey();
+      const apiKey = usableSecret(lmStudioConfig.apiKey) || getLMStudioApiKey();
       let data: any = null;
       // Prefer the native catalog because it includes vision capabilities,
       // loaded-instance state, display names, and context limits. Fall back
@@ -108,8 +157,9 @@ export async function getProviderModels(settings: any, provider: string, configO
         };
       }
     } else if (provider === 'openrouter') {
+      const cfg = resolveProviderConfig(settings, 'openrouter', configOverride);
       // Get OpenRouter models
-      if (!settings.openRouter.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'OpenRouter API key required',
@@ -117,10 +167,10 @@ export async function getProviderModels(settings: any, provider: string, configO
         };
       }
 
-      const response = await fetch(`${settings.openRouter.baseUrl}/models`, {
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${settings.openRouter.apiKey}`,
+          'Authorization': `Bearer ${cfg.apiKey}`,
           'Content-Type': 'application/json',
           'HTTP-Referer': 'http://localhost:3000',
           'X-Title': 'CannaAI Pro'
@@ -164,8 +214,9 @@ export async function getProviderModels(settings: any, provider: string, configO
         };
       }
     } else if (provider === 'openai') {
+      const cfg = resolveProviderConfig(settings, 'openai', configOverride);
       // Get OpenAI-compatible models
-      if (!settings.openai.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'API key required',
@@ -173,10 +224,10 @@ export async function getProviderModels(settings: any, provider: string, configO
         };
       }
 
-      const response = await fetch(`${settings.openai.baseUrl}/models`, {
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${settings.openai.apiKey}`,
+          'Authorization': `Bearer ${cfg.apiKey}`,
           'Content-Type': 'application/json'
         },
         signal: createTimeoutSignal(10000)
@@ -216,8 +267,9 @@ export async function getProviderModels(settings: any, provider: string, configO
         };
       }
     } else if (provider === 'gemini') {
+      const cfg = resolveProviderConfig(settings, 'gemini', configOverride);
       // Get Google Gemini models
-      if (!settings.gemini.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'Gemini API key required',
@@ -226,10 +278,10 @@ export async function getProviderModels(settings: any, provider: string, configO
       }
 
       // Gemini uses OpenAI-compatible API
-      const response = await fetch(`${settings.gemini.baseUrl}models`, {
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${settings.gemini.apiKey}`,
+          'Authorization': `Bearer ${cfg.apiKey}`,
           'Content-Type': 'application/json'
         },
         signal: createTimeoutSignal(10000)
@@ -287,38 +339,16 @@ export async function getProviderModels(settings: any, provider: string, configO
           models: allModels
         };
       } else {
-        // Return known models even if API fails
         return {
-          success: true,
-          message: 'Using default Gemini models',
-          models: [
-            {
-              id: 'gemini-2.0-flash-exp',
-              name: 'Gemini 2.0 Flash (Experimental)',
-              provider: 'gemini',
-              capabilities: ['text-generation', 'vision', 'long-context'],
-              contextLength: 1000000
-            },
-            {
-              id: 'gemini-1.5-pro',
-              name: 'Gemini 1.5 Pro',
-              provider: 'gemini',
-              capabilities: ['text-generation', 'vision', 'long-context'],
-              contextLength: 2000000
-            },
-            {
-              id: 'gemini-1.5-flash',
-              name: 'Gemini 1.5 Flash',
-              provider: 'gemini',
-              capabilities: ['text-generation', 'vision', 'long-context'],
-              contextLength: 1000000
-            }
-          ]
+          success: false,
+          message: 'Gemini API error',
+          models: []
         };
       }
     } else if (provider === 'groq') {
+      const cfg = resolveProviderConfig(settings, 'groq', configOverride);
       // Get Groq models
-      if (!settings.groq.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'Groq API key required',
@@ -327,10 +357,10 @@ export async function getProviderModels(settings: any, provider: string, configO
       }
 
       // Groq uses OpenAI-compatible API
-      const response = await fetch(`${settings.groq.baseUrl}/models`, {
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${settings.groq.apiKey}`,
+          'Authorization': `Bearer ${cfg.apiKey}`,
           'Content-Type': 'application/json'
         },
         signal: createTimeoutSignal(10000)
@@ -360,38 +390,16 @@ export async function getProviderModels(settings: any, provider: string, configO
           models: filteredModels
         };
       } else {
-        // Return known models even if API fails
         return {
-          success: true,
-          message: 'Using default Groq models',
-          models: [
-            {
-              id: 'llama-3.3-70b-versatile',
-              name: 'Llama 3.3 70B Versatile',
-              provider: 'groq',
-              capabilities: ['text-generation', 'long-context'],
-              contextLength: 32768
-            },
-            {
-              id: 'mixtral-8x7b-32768',
-              name: 'Mixtral 8x7B',
-              provider: 'groq',
-              capabilities: ['text-generation', 'long-context'],
-              contextLength: 32768
-            },
-            {
-              id: 'llama-3.1-70b-versatile',
-              name: 'Llama 3.1 70B Versatile',
-              provider: 'groq',
-              capabilities: ['text-generation', 'long-context'],
-              contextLength: 131072
-            }
-          ]
+          success: false,
+          message: 'Groq API error',
+          models: []
         };
       }
     } else if (provider === 'anthropic') {
+      const cfg = resolveProviderConfig(settings, 'anthropic', configOverride);
       // Get Anthropic Claude models
-      if (!settings.anthropic.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'Anthropic API key required',
@@ -500,14 +508,12 @@ export async function testAIConnection(settings: any, provider: string, configOv
     if (provider === 'lm-studio') {
       // LM Studio may require its local bearer token (newer LM Studio
       // versions do), so use the same authenticated probe as model discovery.
-      const lmStudioConfig = configOverride && typeof configOverride === 'object'
-        ? { ...settings.lmStudio, ...configOverride }
-        : settings.lmStudio;
+      const lmStudioConfig = resolveProviderConfig(settings, 'lm-studio', configOverride);
       const baseUrl = String(lmStudioConfig.url || 'http://localhost:1234')
         .replace(/\/(?:api\/)?v1\/?$/i, '')
         .replace(/\/api\/?$/i, '')
         .replace(/\/$/, '');
-      const apiKey = lmStudioConfig.apiKey || getLMStudioApiKey();
+      const apiKey = usableSecret(lmStudioConfig.apiKey) || getLMStudioApiKey();
       let response: Response | null = null;
       for (const endpoint of [`${baseUrl}/v1/models`, `${baseUrl}/api/v1/models`]) {
         try {
@@ -553,8 +559,9 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
     } else if (provider === 'openrouter') {
+      const cfg = resolveProviderConfig(settings, 'openrouter', configOverride);
       // Test OpenRouter connection
-      if (!settings.openRouter.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'OpenRouter API key required',
@@ -562,10 +569,10 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
 
-      const response = await fetch(`${settings.openRouter.baseUrl}/models`, {
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${settings.openRouter.apiKey}`,
+          'Authorization': `Bearer ${cfg.apiKey}`,
           'Content-Type': 'application/json',
           'HTTP-Referer': 'http://localhost:3000',
           'X-Title': 'CannaAI Pro'
@@ -588,8 +595,9 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
     } else if (provider === 'openai') {
+      const cfg = resolveProviderConfig(settings, 'openai', configOverride);
       // Test OpenAI-compatible connection
-      if (!settings.openai.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'API key required',
@@ -597,10 +605,10 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
 
-      const response = await fetch(`${settings.openai.baseUrl}/models`, {
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${settings.openai.apiKey}`,
+          'Authorization': `Bearer ${cfg.apiKey}`,
           'Content-Type': 'application/json'
         },
         signal: createTimeoutSignal(10000)
@@ -621,8 +629,9 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
     } else if (provider === 'gemini') {
+      const cfg = resolveProviderConfig(settings, 'gemini', configOverride);
       // Test Gemini connection
-      if (!settings.gemini.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'Gemini API key required',
@@ -630,10 +639,10 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
 
-      const response = await fetch(`${settings.gemini.baseUrl}models`, {
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${settings.gemini.apiKey}`,
+          'Authorization': `Bearer ${cfg.apiKey}`,
           'Content-Type': 'application/json'
         },
         signal: createTimeoutSignal(10000)
@@ -657,8 +666,9 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
     } else if (provider === 'groq') {
+      const cfg = resolveProviderConfig(settings, 'groq', configOverride);
       // Test Groq connection
-      if (!settings.groq.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'Groq API key required',
@@ -666,10 +676,10 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
 
-      const response = await fetch(`${settings.groq.baseUrl}/models`, {
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${settings.groq.apiKey}`,
+          'Authorization': `Bearer ${cfg.apiKey}`,
           'Content-Type': 'application/json'
         },
         signal: createTimeoutSignal(10000)
@@ -693,8 +703,9 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
     } else if (provider === 'anthropic') {
+      const cfg = resolveProviderConfig(settings, 'anthropic', configOverride);
       // Test Anthropic connection
-      if (!settings.anthropic.apiKey) {
+      if (!cfg.apiKey) {
         return {
           success: false,
           message: 'Anthropic API key required',
@@ -702,21 +713,14 @@ export async function testAIConnection(settings: any, provider: string, configOv
         };
       }
 
-      // Test with a minimal request to Anthropic API
-      const response = await fetch(`${settings.anthropic.baseUrl}/messages`, {
-        method: 'POST',
+      // Non-generative probe: list models instead of spending a completion.
+      const response = await fetch(modelsUrl(cfg.baseUrl), {
+        method: 'GET',
         headers: {
-          'x-api-key': settings.anthropic.apiKey,
+          'x-api-key': cfg.apiKey,
           'anthropic-version': '2023-06-01',
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({
-          model: settings.anthropic.model,
-          max_tokens: 10,
-          messages: [
-            { role: 'user', content: 'Hello' }
-          ]
-        }),
         signal: createTimeoutSignal(10000)
       });
 
@@ -725,7 +729,7 @@ export async function testAIConnection(settings: any, provider: string, configOv
           success: true,
           message: 'Anthropic connection successful',
           details: {
-            model: settings.anthropic.model,
+            model: cfg.model,
             note: 'Anthropic uses custom API format (not OpenAI-compatible)'
           }
         };
