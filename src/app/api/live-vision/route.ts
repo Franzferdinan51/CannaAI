@@ -142,7 +142,7 @@ export async function POST(request: NextRequest) {
               id: deviceInfo.deviceId,
               label: deviceInfo.label,
               mode: deviceInfo.mode,
-              type: deviceInfo.mode === 'microscope' ? 'USB Microscope' : 'USB Webcam'
+              type: deviceInfo.mode === 'microscope' ? 'USB Microscope' : deviceInfo.deviceId.startsWith('tent-camera') ? 'Tent camera (Spectron)' : 'USB Webcam'
             },
             resolution: deviceInfo.resolution,
             captureTime: deviceInfo.timestamp,
