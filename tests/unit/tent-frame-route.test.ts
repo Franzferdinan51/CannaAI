@@ -145,6 +145,34 @@ describe('/api/live-vision/tent-frame', () => {
     expect(imageResponse.status).toBe(404);
   });
 
+  it('serves the exact frame a metadata response described, then 404s once it is gone', async () => {
+    const frameA = writeFrame(tentDir, '2026-12-14-am-spectron.jpg', '2026-12-14T08:22:00.000Z', Buffer.from('frame-a-bytes'));
+
+    const metadata = await (await GET(request('?view=main'))).json();
+    expect(metadata.data.frame.filename).toBe('2026-12-14-am-spectron.jpg');
+    const urlA = metadata.data.frame.url as string;
+    expect(urlA).toContain(`v=${encodeURIComponent('2026-12-14T08:22:00.000Z')}`);
+    expect(urlA).toContain('file=2026-12-14-am-spectron.jpg');
+
+    // A newer frame lands between the metadata fetch and the image fetch.
+    writeFrame(tentDir, '2026-12-14-pm-spectron.jpg', '2026-12-14T20:22:00.000Z', Buffer.from('frame-b-bytes'));
+
+    const pinned = await GET(new Request(`http://localhost${urlA}`));
+    expect(pinned.status).toBe(200);
+    expect(pinned.headers.get('x-tent-captured-at')).toBe('2026-12-14T08:22:00.000Z');
+    expect(Buffer.from(await pinned.arrayBuffer()).toString()).toBe('frame-a-bytes');
+
+    // Once frame A is deleted its URL 404s instead of substituting frame B.
+    fs.unlinkSync(frameA);
+    const gone = await GET(new Request(`http://localhost${urlA}`));
+    expect(gone.status).toBe(404);
+
+    // An unpinned request still serves the newest frame.
+    const newest = await GET(request('?format=image&view=main'));
+    expect(newest.status).toBe(200);
+    expect(Buffer.from(await newest.arrayBuffer()).toString()).toBe('frame-b-bytes');
+  });
+
   it('rejects an unknown view instead of guessing', async () => {
     writeFrame(tentDir, '2026-12-14-am-spectron.jpg', '2026-12-14T08:22:00.000Z');
 

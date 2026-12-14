@@ -147,18 +147,16 @@ async function fileDimensions(filePath: string): Promise<{ width: number; height
   }
 }
 
-export async function listTentFrames(): Promise<Record<TentFrameView, TentFrame | null>> {
+async function scanTentFrames(): Promise<TentFrame[]> {
   const root = tentCameraDir();
   let entries: Array<{ name: string; isFile: () => boolean }>;
   try {
     entries = await readdir(root, { withFileTypes: true });
   } catch {
-    return { main: null, bottom: null };
+    return [];
   }
 
-  const newest: Record<TentFrameView, TentFrame | null> = { main: null, bottom: null };
-  const newestMtime: Record<TentFrameView, number> = { main: -1, bottom: -1 };
-
+  const frames: TentFrame[] = [];
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     const view = tentFrameView(entry.name);
@@ -171,23 +169,47 @@ export async function listTentFrames(): Promise<Record<TentFrameView, TentFrame 
       continue;
     }
     if (!info.isFile()) continue;
-    // Newest file wins per view. Capture time is the file's mtime: the
-    // filename only carries the date and am/pm, not the clock time.
-    if (info.mtimeMs <= newestMtime[view]) continue;
     const extension = path.extname(entry.name).slice(1).toLowerCase();
     const dimensions = await fileDimensions(filePath);
-    newestMtime[view] = info.mtimeMs;
-    newest[view] = {
+    frames.push({
       view,
       filename: entry.name,
+      // Capture time is the file's mtime: the filename only carries the
+      // date and am/pm, not the clock time.
       capturedAt: info.mtime.toISOString(),
       fileSize: info.size,
       contentType: EXTENSION_MIME[extension],
       width: dimensions.width,
       height: dimensions.height,
-    };
+    });
+  }
+  frames.sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
+  return frames;
+}
+
+export async function listTentFrames(): Promise<Record<TentFrameView, TentFrame | null>> {
+  const newest: Record<TentFrameView, TentFrame | null> = { main: null, bottom: null };
+  for (const frame of await scanTentFrames()) {
+    if (!newest[frame.view]) newest[frame.view] = frame;
   }
   return newest;
+}
+
+/** Exact frame named by a bare filename from a metadata response, or null. */
+export async function findTentFrameByFilename(filename: string): Promise<TentFrame | null> {
+  const basename = path.basename(filename);
+  if (!tentFrameView(basename)) return null;
+  const frames = await scanTentFrames();
+  return frames.find((frame) => frame.filename === basename) ?? null;
+}
+
+/** Exact frame whose capture time matches a metadata response's version. */
+export async function findTentFrameByCapturedAt(
+  view: TentFrameView | null,
+  capturedAt: string,
+): Promise<TentFrame | null> {
+  const frames = await scanTentFrames();
+  return frames.find((frame) => frame.capturedAt === capturedAt && (!view || frame.view === view)) ?? null;
 }
 
 export async function readTentFrame(filename: string): Promise<{ buffer: Buffer; contentType: string }> {

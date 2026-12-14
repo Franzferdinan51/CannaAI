@@ -49,9 +49,14 @@ export default function TentCamera({ onImageCapture, isAnalyzing = false }: Tent
   const [error, setError] = useState('');
   const [lastChecked, setLastChecked] = useState<string | null>(null);
   const [fetchingImage, setFetchingImage] = useState(false);
+  const [stale, setStale] = useState(false);
   const mountedRef = useRef(true);
+  const requestIdRef = useRef(0);
+  const framesRef = useRef(frames);
 
   const loadFrame = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+    const isLatest = () => mountedRef.current && requestId === requestIdRef.current;
     setChecking(true);
     try {
       const response = await fetch('/api/live-vision/tent-frame', { cache: 'no-store' });
@@ -60,20 +65,35 @@ export default function TentCamera({ onImageCapture, isAnalyzing = false }: Tent
         throw new Error(body?.error || `Request failed (${response.status})`);
       }
       const data = body.data as TentFrameResponse;
-      if (!mountedRef.current) return;
-      setFrames({
+      if (!isLatest()) return;
+      const nextFrames: Record<TentView, TentFrameInfo | null> = {
         main: data.frames?.main ?? null,
         bottom: data.frames?.bottom ?? null,
+      };
+      framesRef.current = nextFrames;
+      setFrames(nextFrames);
+      // Prefer main, but fall back to bottom when only bottom exists so a
+      // bottom-only install still shows its frame instead of an empty state.
+      setSelectedView((previous) => {
+        if (nextFrames[previous]) return previous;
+        if (nextFrames.main) return 'main';
+        if (nextFrames.bottom) return 'bottom';
+        return previous;
       });
       setError('');
+      setStale(false);
       setLastChecked(new Date().toLocaleTimeString());
     } catch (err) {
       getLogger().error('tent_camera_frame_load_failed', { error: err instanceof Error ? err.message : 'unknown' });
-      if (mountedRef.current) {
+      if (isLatest()) {
         setError('Could not check for a tent frame. Use Refresh to try again.');
+        // A kept frame is stale after a failed refresh and must not be
+        // analyzed as if it were current; a first-load failure has no
+        // frame to mark stale.
+        if (framesRef.current.main || framesRef.current.bottom) setStale(true);
       }
     } finally {
-      if (mountedRef.current) {
+      if (isLatest()) {
         setLoaded(true);
         setChecking(false);
       }
@@ -91,10 +111,10 @@ export default function TentCamera({ onImageCapture, isAnalyzing = false }: Tent
   }, [loadFrame]);
 
   const frame = frames[selectedView];
-  const bothViews = Boolean(frames.main && frames.bottom);
+  const availableViews = (['main', 'bottom'] as TentView[]).filter((view) => frames[view] !== null);
 
   const handleAnalyze = useCallback(async () => {
-    if (!frame || fetchingImage || isAnalyzing) return;
+    if (!frame || fetchingImage || isAnalyzing || stale) return;
     setFetchingImage(true);
     try {
       const response = await fetch(frame.url, { cache: 'no-store' });
@@ -122,7 +142,7 @@ export default function TentCamera({ onImageCapture, isAnalyzing = false }: Tent
     } finally {
       setFetchingImage(false);
     }
-  }, [frame, fetchingImage, isAnalyzing, onImageCapture]);
+  }, [frame, fetchingImage, isAnalyzing, onImageCapture, stale]);
 
   return (
     <Card className="bg-slate-800/50 border-slate-600">
@@ -159,6 +179,7 @@ export default function TentCamera({ onImageCapture, isAnalyzing = false }: Tent
             <div className="flex items-center justify-between flex-wrap gap-2">
               <p className="text-sm text-slate-200">
                 Captured <span className="font-semibold text-slate-100">{formatCaptureTime(frame.capturedAt)}</span>
+                {stale && <span className="text-amber-400"> · may be stale — refresh failed</span>}
               </p>
               <Badge variant="outline" className="border-slate-600 text-slate-300">
                 Still photo — refreshes every 45 seconds
@@ -179,31 +200,27 @@ export default function TentCamera({ onImageCapture, isAnalyzing = false }: Tent
           <p className="text-sm text-slate-400 text-center py-6">Checking for the latest tent frame…</p>
         )}
 
-        {bothViews && (
+        {availableViews.length > 0 && (
           <div className="flex gap-2">
-            <Button
-              variant={selectedView === 'main' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setSelectedView('main')}
-              className="flex-1"
-            >
-              Main view
-            </Button>
-            <Button
-              variant={selectedView === 'bottom' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setSelectedView('bottom')}
-              className="flex-1"
-            >
-              Under-canopy
-            </Button>
+            {availableViews.map((view) => (
+              <Button
+                key={view}
+                variant={selectedView === view ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setSelectedView(view)}
+                disabled={availableViews.length === 1}
+                className="flex-1"
+              >
+                {view === 'main' ? 'Main view' : 'Under-canopy'}
+              </Button>
+            ))}
           </div>
         )}
 
         <div className="flex flex-wrap gap-2">
           <Button
             onClick={() => void handleAnalyze()}
-            disabled={!frame || fetchingImage || isAnalyzing}
+            disabled={!frame || fetchingImage || isAnalyzing || stale}
             className="flex-1 bg-blue-600 hover:bg-blue-500"
           >
             {fetchingImage || isAnalyzing ? (

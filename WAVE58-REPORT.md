@@ -71,3 +71,16 @@ Baseline (on `origin/master` 53592a71, before changes) and final (on `wave58-ten
 - **Dashboard `latestPhoto` is not a Spectron frame.** It is the grower-picked primary uploaded plant photo from the DB/`photos/cannaai` store. That is why the tent endpoint reads the `pk2` sibling directory rather than reusing `latestPhoto` directly; if Spectron frames are ever imported as plant images, this endpoint can switch to that record with no frontend change (same URL shape).
 - **Visual snapshot drift:** the new source selector changes the idle Live Vision layout, so `tests/visual/live-vision-ui.test.ts` (`live-vision-page.png`) will need its snapshot refreshed; Playwright visual tests were not run for this wave.
 - **`CANNAAI_TENT_CAMERA_DIR` is new.** It is optional (default derives correctly on Robin), but deployment env documentation/examples do not mention it yet.
+
+## Pass 2
+
+Codex review (SHIP-AFTER-FIXES) fixes, all in the tent-frame route and the TentCamera component:
+
+- **P2 — image bytes are the exact frame the metadata described.** The metadata URL now also carries `file=<bare filename>` alongside `v=<capturedAt>`. The image handler resolves a pinned request (`file`/`filename` and/or `v`) to that exact frame via new `findTentFrameByFilename` / `findTentFrameByCapturedAt` helpers in `src/lib/plant-images.ts` (built on a shared `scanTentFrames()` that `listTentFrames()` now uses too; filenames stay basename-validated under the camera directory through the existing `readTentFrame` guard). If the pinned frame is gone — deleted, or its filename was overwritten by a newer capture so the version no longer matches — the handler 404s instead of substituting the newest frame. Unpinned requests still serve the newest frame. Plain (`v`-only) pins are honoured as well.
+- **P2 — bottom-only installs can see their frame.** `TentCamera` now defaults the selection to an available view (prefer main, fall back to bottom) when the previously selected view has no frame, and renders a view button for each available view (a single available view renders as a disabled active button), so a bottom-only install displays its frame instead of the empty state forever.
+- **P2 — a failed refresh no longer leaves a stale frame analyzable.** A failed refresh keeps the frame and its captured-at label (plus a "may be stale — refresh failed" note and the error), but disables "Analyze this frame" until a refresh succeeds again. A first-load failure keeps the existing error/empty behaviour.
+- **P3 — poll responses cannot resolve out of order.** `loadFrame` stamps each request (45s poll and manual refresh alike) with a monotonically increasing id; only the latest request may update state, clear the checking spinner, or set the loaded flag.
+
+New route test in `tests/unit/tent-frame-route.test.ts`: metadata for frame A, newer frame B lands, A's image URL still returns A's bytes and capture headers; after A is deleted its URL 404s (no substitution of B), while an unpinned request serves B.
+
+Verification (after pass 2, on `wave58-tentcam`): `npm run typecheck:server`, `npm run typecheck:source`, and the NewUI `npm run typecheck` all pass; `npx jest` is green at 104 suites / 859 tests (858 after pass 1, plus the new pinned-frame route test). Not pushed and not deployed.
