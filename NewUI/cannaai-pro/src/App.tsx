@@ -82,6 +82,7 @@ const Advisors = lazy(() => import('./components/advisors/LocalMoaAdvisors'));
 const NotFound = lazy(() => import('./components/NotFound'));
 const NutrientCalculator = lazy(() => import('./components/tools/NutrientCalculator'));
 const InventoryManager = lazy(() => import('./components/tools/InventoryManager'));
+const CostsTracker = lazy(() => import('./components/tools/CostsTracker'));
 const LogisticsTracker = lazy(() => import('./components/tools/LogisticsTracker'));
 const BatchPhotoAnalysis = lazy(() => import('./components/tools/BatchPhotoAnalysis'));
 const LiveVision = lazy(() => import('./components/live-vision/LiveVision'));
@@ -131,6 +132,7 @@ function AppWithSocket() {
                 <Route path="/advisors" element={<Advisors />} />
                 <Route path="/tools/nutrient-calculator" element={<NutrientCalculator />} />
                 <Route path="/tools/inventory" element={<InventoryManager />} />
+                <Route path="/tools/costs" element={<CostsTracker />} />
                 <Route path="/tools/logistics" element={<LogisticsTracker />} />
                 <Route path="/tools/batch-analysis" element={<BatchPhotoAnalysis />} />
                 <Route path="/live-vision" element={<LiveVision />} />

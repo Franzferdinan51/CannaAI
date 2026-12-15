@@ -200,4 +200,53 @@ test.describe('Current CannaAI workflows', () => {
     await page.getByTestId('batch-analyze').click();
     await expect(page.getByTestId('batch-image-status-complete')).toHaveCount(2, { timeout: 30000 });
   });
+
+  test('records a revenue entry from the Costs tracker', async ({ page }) => {
+    const records: Array<{ id: string; occurredAt: string; category: string; amount: number; note: string | null }> = [];
+    const posted: Array<Record<string, unknown>> = [];
+
+    await page.route('**/api/costs**', async (route) => {
+      const request = route.request();
+      if (request.method() === 'POST') {
+        const body = JSON.parse(request.postData() || '{}');
+        posted.push(body);
+        const created = {
+          id: `cost-${records.length + 1}`,
+          occurredAt: body.occurredAt,
+          category: body.category,
+          amount: body.amount,
+          note: body.note ?? null,
+        };
+        records.push(created);
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: created, costRecord: created }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: { costRecords: records, total: records.length },
+          costRecords: records,
+        }),
+      });
+    });
+
+    await page.goto('/tools/costs');
+    await expect(page.getByRole('heading', { name: 'Grow Finances' })).toBeVisible();
+
+    await page.selectOption('#cost-kind', 'revenue');
+    await page.fill('#cost-amount', '250');
+    await page.fill('#cost-note', 'Dispensary sale');
+    await page.getByRole('button', { name: 'Add entry' }).click();
+
+    await expect(page.getByText('Dispensary sale')).toBeVisible();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toEqual(expect.objectContaining({ category: 'revenue', amount: 250 }));
+    await expect(page.getByText('$250.00').first()).toBeVisible();
+  });
 });

@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server';
 import {
   buildEnvironmental,
+  buildFinancial,
   buildInsights,
   buildOverview,
   buildPlantGrowth,
   buildRealtime,
+  buildYield,
   parseDateRange,
   parseIdList,
 } from '@/lib/reports-analytics';
@@ -42,19 +44,25 @@ export async function GET(
         const range = parseDateRange(searchParams);
         return NextResponse.json(await buildEnvironmental(range, parseIdList(searchParams, 'roomIds', 'rooms')));
       }
-      case 'financial':
-        // No cost/revenue records exist in this deployment (cost tracking is
-        // an unimplemented stub), so there is nothing honest to aggregate.
-        return NextResponse.json({
-          available: false,
-          message: 'Financial analytics are unavailable: no cost or revenue records are tracked in this installation.',
-        });
-      case 'yield':
-        // No harvest records exist yet, so yields cannot be computed.
-        return NextResponse.json({
-          available: false,
-          message: 'Yield analytics are unavailable: no harvests have been recorded in this installation.',
-        });
+      case 'financial': {
+        const range = parseDateRange(searchParams);
+        const allowedPeriods = ['daily', 'weekly', 'monthly', 'quarterly', 'yearly'] as const;
+        const rawPeriod = searchParams.get('type') || searchParams.get('period');
+        const periodType = (allowedPeriods as readonly string[]).includes(rawPeriod || '')
+          ? (rawPeriod as (typeof allowedPeriods)[number])
+          : 'monthly';
+        return NextResponse.json(await buildFinancial(range, {
+          roomIds: parseIdList(searchParams, 'rooms', 'roomIds'),
+          periodType,
+        }));
+      }
+      case 'yield': {
+        const range = parseDateRange(searchParams);
+        return NextResponse.json(await buildYield(range, {
+          strainIds: parseIdList(searchParams, 'strainIds', 'strains'),
+          roomIds: parseIdList(searchParams, 'roomIds', 'rooms'),
+        }));
+      }
       case 'realtime':
         return NextResponse.json(await buildRealtime());
       case 'insights': {

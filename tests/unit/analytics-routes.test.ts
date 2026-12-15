@@ -38,6 +38,8 @@ const mockReports = {
   buildEnvironmental: jest.fn(),
   buildRealtime: jest.fn(),
   buildInsights: jest.fn(),
+  buildFinancial: jest.fn(),
+  buildYield: jest.fn(),
   parseDateRange: jest.fn(),
   parseIdList: jest.fn(),
 };
@@ -83,6 +85,8 @@ beforeEach(() => {
   mockReports.buildEnvironmental.mockResolvedValue({ kind: 'environmental' });
   mockReports.buildRealtime.mockResolvedValue({ kind: 'realtime' });
   mockReports.buildInsights.mockResolvedValue({ kind: 'insights' });
+  mockReports.buildFinancial.mockResolvedValue({ kind: 'financial' });
+  mockReports.buildYield.mockResolvedValue({ kind: 'yield' });
 });
 
 describe('GET /api/analytics/stats', () => {
@@ -238,20 +242,20 @@ describe('GET /api/analytics/[...segments]', () => {
     expect(mockReports.buildRealtime).toHaveBeenCalledWith();
   });
 
-  it('answers financial with an explicit available:false and no fabricated numbers', async () => {
-    const response = await call(['financial']);
-    const body = await response.json();
+  it('dispatches financial and yield to their persisted builders', async () => {
+    const financial = await call(['financial']);
+    expect(await financial.json()).toEqual({ kind: 'financial' });
+    expect(mockReports.buildFinancial).toHaveBeenCalledWith(
+      { from: 'FROM', to: 'TO' },
+      { roomIds: ['room-1'], periodType: 'monthly' },
+    );
 
-    expect(response.status).toBe(200);
-    expect(body.available).toBe(false);
-    expect(body.message).toMatch(/no cost or revenue records/i);
-    expect(mockReports.buildOverview).not.toHaveBeenCalled();
-  });
-
-  it('answers yield with an explicit available:false', async () => {
-    const body = await (await call(['yield'])).json();
-    expect(body.available).toBe(false);
-    expect(body.message).toMatch(/no harvests/i);
+    const yieldRes = await call(['yield']);
+    expect(await yieldRes.json()).toEqual({ kind: 'yield' });
+    expect(mockReports.buildYield).toHaveBeenCalledWith(
+      { from: 'FROM', to: 'TO' },
+      { strainIds: ['room-1'], roomIds: ['room-1'] },
+    );
   });
 
   it('answers predictions with an honest empty list', async () => {
