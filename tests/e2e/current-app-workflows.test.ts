@@ -249,4 +249,82 @@ test.describe('Current CannaAI workflows', () => {
     expect(posted[0]).toEqual(expect.objectContaining({ category: 'revenue', amount: 250 }));
     await expect(page.getByText('$250.00').first()).toBeVisible();
   });
+
+  test('logs a clone batch and records rooted cuttings', async ({ page }) => {
+    const batches: Array<Record<string, unknown>> = [];
+    const posted: Array<Record<string, unknown>> = [];
+    const updates: Array<Record<string, unknown>> = [];
+
+    await page.route('**/api/plants**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: { plants: [{ id: 'mother-1', name: 'Big Mother', stage: 'vegetative' }] },
+        }),
+      });
+    });
+
+    await page.route('**/api/cloning**', async (route) => {
+      const request = route.request();
+      if (request.method() === 'POST') {
+        const body = JSON.parse(request.postData() || '{}');
+        posted.push(body);
+        const created = {
+          id: `batch-${batches.length + 1}`,
+          motherPlantId: body.motherPlantId,
+          takenAt: body.takenAt,
+          cuttings: body.cuttings,
+          rootedCount: null,
+          method: body.method,
+          notes: body.notes ?? null,
+          motherPlant: { id: 'mother-1', name: 'Big Mother' },
+        };
+        batches.push(created);
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: created, cloneBatch: created }),
+        });
+        return;
+      }
+      if (request.method() === 'PUT') {
+        const body = JSON.parse(request.postData() || '{}');
+        updates.push(body);
+        const target = batches.find((b) => b.id === body.id);
+        if (target) target.rootedCount = body.rootedCount;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: target, cloneBatch: target }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: { cloneBatches: batches, total: batches.length } }),
+      });
+    });
+
+    await page.goto('/cloning');
+    await expect(page.getByRole('main').getByRole('heading', { name: 'Cloning' })).toBeVisible();
+
+    await page.fill('#clone-cuttings', '10');
+    await page.fill('#clone-notes', 'Clonex gel');
+    await page.getByRole('button', { name: 'Add batch' }).click();
+
+    await expect(page.locator('tbody').getByText('Big Mother')).toBeVisible();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toEqual(expect.objectContaining({ motherPlantId: 'mother-1', cuttings: 10 }));
+
+    const rootedInput = page.getByLabel('Rooted count for batch batch-1');
+    await rootedInput.fill('8');
+    await page.getByRole('button', { name: 'Save rooted count for batch batch-1' }).click();
+
+    await expect(page.getByText('80%')).toBeVisible();
+    await expect.poll(() => updates.length).toBe(1);
+    expect(updates).toEqual([expect.objectContaining({ id: 'batch-1', rootedCount: 8 })]);
+  });
 });

@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Menu, X, Wifi, WifiOff, LayoutDashboard, ScanLine, Sprout,
   Activity, FileText, MessageSquare, Settings, Zap, ChevronRight,
-  BrainCircuit, Plus, Leaf, Scale, Calculator, Package, Truck, Webcam, Dna, Layers, Images, Database, CalendarClock, Sparkles, Wallet
+  BrainCircuit, Plus, Leaf, Scale, Calculator, Package, Truck, Webcam, Dna, Layers, Images, Database, CalendarClock, Sparkles, Wallet, Scissors
 } from "lucide-react";
 import { useSettingsStore } from './settings/store';
 
@@ -20,6 +20,7 @@ const navGroups = [
       { path: "/canopy", label: "Canopy", icon: Layers },
       { path: "/schedules", label: "Care Schedules", icon: CalendarClock },
       { path: "/harvest", label: "Harvest", icon: Scale },
+      { path: "/cloning", label: "Cloning", icon: Scissors },
       { path: "/sensors", label: "Sensors", icon: Activity },
       { path: "/tools/nutrient-calculator", label: "Nutrient Calculator", icon: Calculator },
       { path: "/tools/inventory", label: "Inventory", icon: Package },

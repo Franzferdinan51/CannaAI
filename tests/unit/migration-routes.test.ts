@@ -7,6 +7,23 @@ const mockMigrationManager = {
 
 jest.mock('@/lib/export-import-utils', () => ({ migrationManager: mockMigrationManager }));
 
+const mockStatus = new Map<string, Record<string, unknown>>();
+jest.mock('@/lib/migration-status', () => ({
+  saveMigrationStatus: async (input: { migrationId: string }) => {
+    const record = { ...input, status: 'exported', createdAt: '2026-12-15T00:00:00.000Z' };
+    mockStatus.set(input.migrationId, record);
+    return record;
+  },
+  getMigrationStatus: async (id: string) => mockStatus.get(id) ?? null,
+  markMigrationImported: async (id: string, result: Record<string, number>) => {
+    const existing = mockStatus.get(id);
+    if (!existing) return null;
+    const next = { ...existing, ...result, status: result.errors === 0 ? 'imported' : 'imported_with_errors' };
+    mockStatus.set(id, next);
+    return next;
+  },
+}));
+
 import { POST as exportMigration } from '@/app/api/migration/export/route';
 import { GET as migrationStatus, POST as importMigration } from '@/app/api/migration/import/route';
 
@@ -56,10 +73,43 @@ describe('migration API routes', () => {
     }));
   });
 
-  test('does not claim migration completion without persisted status', async () => {
-    const response = await migrationStatus(new Request('http://localhost/api/migration/import?migrationId=migration-1') as any);
+  test('persists migration lifecycle and reports status after import', async () => {
+    mockStatus.clear();
+    mockMigrationManager.exportForMigration.mockResolvedValue({
+      migrationId: 'migration-9',
+      exportJobId: 'job-9',
+      timestamp: '2026-12-15T00:00:00.000Z',
+    });
+    mockMigrationManager.importMigratedData.mockResolvedValue({ imported: 3, skipped: 0, errors: 0, details: [] });
 
-    expect(response.status).toBe(501);
-    await expect(response.json()).resolves.toEqual(expect.objectContaining({ success: false }));
+    await exportMigration(new Request('http://localhost/api/migration/export', {
+      method: 'POST',
+      body: JSON.stringify({ sourceVersion: '1.0.0', targetVersion: '1.0.0' }),
+      headers: { 'content-type': 'application/json' },
+    }) as any);
+
+    let statusRes = await migrationStatus(new Request('http://localhost/api/migration/import?migrationId=migration-9') as any);
+    expect(statusRes.status).toBe(200);
+    await expect(statusRes.json()).resolves.toEqual(expect.objectContaining({
+      success: true, migrationId: 'migration-9', status: 'exported', exportJobId: 'job-9',
+    }));
+
+    const importRes = await importMigration(new Request('http://localhost/api/migration/import', {
+      method: 'POST',
+      body: JSON.stringify({
+        data: { sourceVersion: '1.0.0', targetVersion: '1.0.0' },
+        migrationId: 'migration-9',
+      }),
+      headers: { 'content-type': 'application/json' },
+    }) as any);
+    expect(importRes.status).toBe(200);
+
+    statusRes = await migrationStatus(new Request('http://localhost/api/migration/import?migrationId=migration-9') as any);
+    await expect(statusRes.json()).resolves.toEqual(expect.objectContaining({
+      success: true, status: 'imported', imported: 3, skipped: 0, errors: 0,
+    }));
+
+    const missing = await migrationStatus(new Request('http://localhost/api/migration/import?migrationId=nope') as any);
+    expect(missing.status).toBe(404);
   });
 });

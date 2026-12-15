@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { migrationManager } from '@/lib/export-import-utils';
+import { saveMigrationStatus } from '@/lib/migration-status';
 import { z } from 'zod';
 import { getLogger } from '@/lib/logger';
 
@@ -23,6 +24,16 @@ export async function POST(request: NextRequest) {
       sourceVersion,
       targetVersion
     );
+
+    // Persist the export side of the migration lifecycle so the status
+    // endpoint can report it after this request finishes.
+    await saveMigrationStatus({
+      migrationId: migrationData.migrationId,
+      exportJobId: migrationData.exportJobId,
+      sourceVersion,
+      targetVersion,
+      includeImages,
+    });
 
     return NextResponse.json({
       success: true,
