@@ -51,4 +51,52 @@ describe('/api/mcp auth forwarding', () => {
       }),
     );
   });
+
+  test('prefers the Host header over a stale request.url origin', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true }),
+    });
+
+    await POST({
+      url: 'http://localhost:3000/api/mcp',
+      headers: new Headers({ 'Content-Type': 'application/json', Host: '127.0.0.1:3100' }),
+      json: async () => ({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_status', arguments: {} },
+      }),
+    } as any);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:3100/api/health',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  test('calls the upstream on the request origin when CANNAAI_URL is unset', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true }),
+    });
+
+    await POST({
+      url: 'http://100.88.161.36:3000/api/mcp',
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+      json: async () => ({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_status', arguments: {} },
+      }),
+    } as any);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://100.88.161.36:3000/api/health',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
 });

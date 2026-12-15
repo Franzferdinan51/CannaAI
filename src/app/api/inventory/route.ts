@@ -67,7 +67,7 @@ function staticResponse() {
   });
 }
 
-export async function GET(request: NextRequest) {
+export async function GET(request: Request) {
   if (process.env.BUILD_MODE === 'static') return staticResponse();
 
   try {

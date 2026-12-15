@@ -61,7 +61,9 @@ export async function GET() {
   return NextResponse.json({
     success: true,
     environment: dev ? 'development' : 'production',
-    socketAuthEnabled: process.env.SOCKET_IO_AUTH === 'true',
+    // Mirror server.ts: auth is always required outside development, or when
+    // SOCKET_IO_AUTH=true opts in during development.
+    socketAuthEnabled: !dev || process.env.SOCKET_IO_AUTH === 'true',
     anyHostPort3000Allowed: process.env.CANNAAI_ALLOW_DEV_HOST_PORT === '1',
     allowedOrigins: allowed,
     runtimeChecks: [

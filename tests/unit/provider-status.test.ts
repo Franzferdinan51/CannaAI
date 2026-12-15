@@ -16,7 +16,7 @@ describe('markUnprobedProviders', () => {
     expect(marked.openRouter.connected).toBeNull();
     // Even a stored `true` is unverified — nobody probed it.
     expect(marked.hermes.connected).toBeNull();
-    expect(marked.hermes.statusSource).toBe('not-probed');
+    expect((marked.hermes as { statusSource?: string }).statusSource).toBe('not-probed');
   });
 
   it('leaves lmStudio for the live-probe overlay', () => {

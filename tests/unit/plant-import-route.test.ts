@@ -40,4 +40,31 @@ describe('plant import route', () => {
     expect(response.status).toBe(400);
     expect(mockPrisma.plant.create).not.toHaveBeenCalled();
   });
+
+  test('imports plants from a JSON request body instead of consuming it as form data', async () => {
+    mockPrisma.plant.create.mockResolvedValue({ id: 'plant-2', name: 'JSON plant' });
+
+    const response = await POST(new Request('http://localhost/api/plants/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ plants: [{ name: 'JSON plant', stage: 'flowering' }] }),
+    }) as any);
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.plant.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ name: 'JSON plant', stage: 'flowering' }),
+    }));
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ success: true, imported: 1 }));
+  });
+
+  test('rejects a JSON body without a valid plants array', async () => {
+    const response = await POST(new Request('http://localhost/api/plants/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ nope: true }),
+    }) as any);
+
+    expect(response.status).toBe(400);
+    expect(mockPrisma.plant.create).not.toHaveBeenCalled();
+  });
 });

@@ -4,8 +4,11 @@
  * requests to the backend, while the custom server serves its own API routes.
  */
 const configuredOrigin = (() => {
+  // Avoid depending on Vite's ambient ImportMetaEnv types here: this module
+  // is also included by the backend test tsconfig, which has no vite/client.
+  const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
   const value = (
-    import.meta.env.VITE_API_URL?.trim() ||
+    env?.VITE_API_URL?.trim() ||
     (globalThis as typeof globalThis & { __VITE_API_URL__?: string }).__VITE_API_URL__?.trim()
   );
   if (!value) return undefined;

@@ -28,7 +28,10 @@ export async function POST(request: Request, { params }: Params) {
     return NextResponse.json({ success: false, error: 'Plant not found', plantId: id }, { status: 404 });
   }
 
-  const formData = await request.formData().catch(() => null);
+  const contentType = request.headers.get('content-type') || '';
+  const formData = contentType.includes('multipart/form-data')
+    ? await request.formData().catch(() => null)
+    : null;
   const file = formData ? uploadedFile(formData) : null;
   if (!formData || !file) {
     return NextResponse.json(

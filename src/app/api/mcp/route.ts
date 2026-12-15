@@ -21,6 +21,10 @@
 
 import { NextRequest } from 'next/server';
 
+// Upstream base URL for self-calls. CANNAAI_URL wins when explicitly set;
+// otherwise the route derives the origin from the incoming request so a
+// server bound to a tailnet IP or non-default port does not try to reach
+// itself at localhost:3000 (connection refused).
 const CANNAAI_URL = process.env.CANNAAI_URL || 'http://localhost:3000';
 const SERVER_NAME = 'cannaai';
 const SERVER_VERSION = '2.1.0';
@@ -317,22 +321,66 @@ const ERROR_CODES = {
   TOOL_EXECUTION_ERROR: -32002,
 } as const;
 
-async function callUpstream(endpoint: string, options: RequestInit = {}, authHeaders: Record<string, string> = {}, responseType?: 'text'): Promise<any> {
-  const url = `${CANNAAI_URL}${endpoint}`;
-  const response = await fetch(url, {
-    ...options,
-    headers: { 'Content-Type': 'application/json', ...authHeaders, ...(options.headers || {}) },
-  });
-  if (!response.ok) {
-    // Surface the upstream status + body so the agent gets useful feedback.
-    let body: any = null;
-    try { body = await response.json(); } catch { /* ignore non-JSON */ }
-    const e: any = new Error(`CannaAI ${response.status} from ${endpoint}`);
-    e.status = response.status;
-    e.body = body;
-    throw e;
+function resolveUpstreamBases(request: NextRequest): string[] {
+  const explicit = process.env.CANNAAI_URL?.trim();
+  if (explicit) return [explicit.replace(/\/$/, '')];
+  const bases: string[] = [];
+  const addWithSibling = (originUrl: URL) => {
+    bases.push(originUrl.origin);
+    // Next can build request.url with localhost while the server only
+    // listens on IPv4 (or vice versa); keep the sibling host as fallback.
+    const port = originUrl.port || (originUrl.protocol === 'https:' ? '443' : '80');
+    if (originUrl.hostname === 'localhost') bases.push(`http://127.0.0.1:${port}`);
+    else if (originUrl.hostname === '127.0.0.1') bases.push(`http://localhost:${port}`);
+  };
+  // Host header reflects where the caller actually reached this server.
+  // (request.url inside a custom Next server often carries :3000 regardless
+  // of the real listening port, so it is only a secondary signal.)
+  try {
+    const host = request?.headers?.get?.('host');
+    if (host) {
+      const forwardedProto = (request.headers.get('x-forwarded-proto') || '').split(',')[0].trim();
+      const proto = forwardedProto === 'https' ? 'https' : 'http';
+      addWithSibling(new URL(`${proto}://${host}`));
+    }
+  } catch { /* malformed Host header — ignore */ }
+  try {
+    if (request?.url) addWithSibling(new URL(request.url));
+  } catch { /* malformed request URL — fall through to the configured default */ }
+  bases.push(CANNAAI_URL);
+  return Array.from(new Set(bases));
+}
+
+async function callUpstream(endpoint: string, options: RequestInit = {}, authHeaders: Record<string, string> = {}, responseType?: 'text', baseUrl: string | string[] = CANNAAI_URL): Promise<any> {
+  const bases = Array.isArray(baseUrl) ? baseUrl : [baseUrl];
+  let lastNetworkError: any = null;
+  for (const base of bases) {
+    let response: Response;
+    try {
+      response = await fetch(`${base.replace(/\/$/, '')}${endpoint}`, {
+        ...options,
+        headers: { 'Content-Type': 'application/json', ...authHeaders, ...(options.headers || {}) },
+      });
+    } catch (err: any) {
+      lastNetworkError = err;
+      continue;
+    }
+    if (!response.ok) {
+      // Surface the upstream status + body so the agent gets useful feedback.
+      let body: any = null;
+      try { body = await response.json(); } catch { /* ignore non-JSON */ }
+      const e: any = new Error(`CannaAI ${response.status} from ${endpoint}`);
+      e.status = response.status;
+      e.body = body;
+      throw e;
+    }
+    return responseType === 'text' ? response.text() : response.json();
   }
-  return responseType === 'text' ? response.text() : response.json();
+  const cause = lastNetworkError?.cause?.code || lastNetworkError?.cause?.message;
+  const err: any = new Error(cause ? `fetch failed (${cause})` : (lastNetworkError?.message || 'fetch failed'));
+  err.cause = cause;
+  err.tried = bases;
+  throw err;
 }
 
 function buildEndpointPath(tool: ToolDef, args: Record<string, any>): string {
@@ -359,7 +407,7 @@ function buildRequestBody(tool: ToolDef, args: Record<string, any>): any {
   return body;
 }
 
-async function callTool(name: string, args: Record<string, any>, authHeaders: Record<string, string> = {}): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
+async function callTool(name: string, args: Record<string, any>, authHeaders: Record<string, string> = {}, baseUrl: string | string[] = CANNAAI_URL): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) {
     return {
@@ -419,7 +467,7 @@ async function callTool(name: string, args: Record<string, any>, authHeaders: Re
         const body = buildRequestBody(tool, args);
         if (!body.strainId && typeof args.strain === 'string' && args.strain.trim()) {
           const requested = args.strain.trim().toLowerCase();
-          const { strains } = await callUpstream('/api/strains', {}, authHeaders);
+          const { strains } = await callUpstream('/api/strains', {}, authHeaders, undefined, baseUrl);
           const strain = strains?.find((entry: { name: string }) => entry.name.toLowerCase() === requested);
           if (!strain) throw new Error('No existing strain matches the supplied name');
           body.strainId = strain.id;
@@ -433,7 +481,7 @@ async function callTool(name: string, args: Record<string, any>, authHeaders: Re
       } else if (tool.method && tool.method !== 'GET' && tool.bodyFromArgs) {
         fetchOptions.body = JSON.stringify(buildRequestBody(tool, args));
       }
-      result = await callUpstream(path, fetchOptions, authHeaders, tool.responseType);
+      result = await callUpstream(path, fetchOptions, authHeaders, tool.responseType, baseUrl);
     }
 
     return { content: [{ type: 'text', text: tool.responseType === 'text' ? result : JSON.stringify(result, null, 2) }] };
@@ -441,6 +489,8 @@ async function callTool(name: string, args: Record<string, any>, authHeaders: Re
     return {
       content: [{ type: 'text', text: JSON.stringify({
         error: err?.message || 'Tool execution failed',
+        cause: err?.cause,
+        tried: err?.tried,
         status: err?.status,
         body: err?.body,
         tool: name,
@@ -514,7 +564,8 @@ export async function POST(request: NextRequest) {
     const apiToken = request.headers.get('x-cannaai-api-token');
     if (authorization) authHeaders.Authorization = authorization;
     if (apiToken) authHeaders['X-CannaAI-API-Token'] = apiToken;
-    const result = await callTool(toolName, toolArgs, authHeaders);
+    const upstreamBases = resolveUpstreamBases(request);
+    const result = await callTool(toolName, toolArgs, authHeaders, upstreamBases);
     return jsonResponse(makeResponse(id, result));
   }
 

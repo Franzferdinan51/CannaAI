@@ -29,4 +29,23 @@ describe('analysis cache identity', () => {
       baseUrl: 'http://192.168.1.50:1234',
     }));
   });
+
+  test('separates results by mode, plant, and prompt-affecting inputs', () => {
+    const cache = getAnalyzeCache();
+    const shared = {
+      imageBase64: 'data:image/jpeg;base64,abc',
+      strain: 'test strain',
+      leafSymptoms: 'yellowing',
+    };
+    const base = cache.buildKey(shared);
+
+    expect(cache.buildKey({ ...shared, mode: 'auto' })).not.toBe(base);
+    expect(cache.buildKey({ ...shared, plantId: 'plant-a' })).not.toBe(base);
+    expect(cache.buildKey({ ...shared, plantId: 'plant-b' }))
+      .not.toBe(cache.buildKey({ ...shared, plantId: 'plant-a' }));
+    expect(cache.buildKey({ ...shared, urgency: 'critical' })).not.toBe(base);
+    expect(cache.buildKey({ ...shared, pestDiseaseFocus: 'mites' })).not.toBe(base);
+    expect(cache.buildKey({ ...shared, additionalNotes: 'watered yesterday' })).not.toBe(base);
+    expect(cache.buildKey({ ...shared, temperatureUnit: 'C' })).not.toBe(base);
+  });
 });

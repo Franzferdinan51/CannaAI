@@ -101,7 +101,7 @@ describe('AgentCommandProvider Hermes proxy resilience', () => {
       messages: [{ role: 'user', content: [
         { type: 'text', text: 'What is shown?' },
         { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,ZmFrZQ==' } },
-      ] }],
+      ] as unknown as string }],
       model: 'auto',
     });
 

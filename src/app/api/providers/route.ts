@@ -1,4 +1,4 @@
-export async function GET() {
+export async function GET(_request?: Request) {
   // Relative redirect: a path-only Location keeps clients on whatever
   // origin they already reached this backend through. Building an
   // absolute URL from request.url leaks the backend's internal origin

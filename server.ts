@@ -178,7 +178,9 @@ async function createCustomServer() {
           if (allowedOrigins.length > 0 && Array.isArray(allowedOrigins)) {
             const isAllowed = allowedOrigins.some(allowedOrigin => {
               if (typeof allowedOrigin === 'string') {
-                return origin === allowedOrigin || origin.startsWith(allowedOrigin);
+                // Exact origin match only: a prefix check lets
+                // http://localhost:30000 pass as http://localhost:3000.
+                return origin === allowedOrigin;
               } else if (allowedOrigin instanceof RegExp) {
                 return allowedOrigin.test(origin);
               }

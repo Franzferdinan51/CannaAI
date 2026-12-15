@@ -103,10 +103,18 @@ async function resolveRoomId(value: unknown): Promise<string | null> {
 }
 
 export async function POST(request: NextRequest) {
-  const formData = await request.formData().catch(() => null);
-  const body: Record<string, unknown> = formData
-    ? Object.fromEntries(formData.entries())
-    : await request.json().catch(() => ({}));
+  // Branch on Content-Type before touching the body: request.formData()
+  // consumes the request stream even when the payload is JSON, which made
+  // the subsequent request.json() fail and silently create a default plant.
+  const contentType = request.headers.get('content-type') || '';
+  let formData: FormData | null = null;
+  let body: Record<string, unknown>;
+  if (contentType.includes('multipart/form-data')) {
+    formData = await request.formData().catch(() => null);
+    body = formData ? Object.fromEntries(formData.entries()) : {};
+  } else {
+    body = await request.json().catch(() => ({}));
+  }
   try {
     await ensureSeedData();
   } catch (error) {

@@ -26,6 +26,14 @@ export interface AnalyzeCacheKey {
   baseUrl?: string;
   observationScope?: string;
   expectedPlantCount?: number;
+  // These change the prompt, the response shape, or whether the result is
+  // landed on a plant, so they must be part of the key.
+  mode?: string;
+  plantId?: string;
+  urgency?: string;
+  pestDiseaseFocus?: string;
+  additionalNotes?: string;
+  temperatureUnit?: string;
 }
 
 export interface CacheEntry<T = unknown> {
@@ -97,6 +105,12 @@ class AnalyzeCache {
       norm(input.baseUrl),
       norm(input.observationScope),
       norm(input.expectedPlantCount),
+      norm(input.mode),
+      norm(input.plantId),
+      norm(input.urgency),
+      norm(input.pestDiseaseFocus),
+      norm(input.additionalNotes),
+      norm(input.temperatureUnit),
     ].join('|');
   }
 

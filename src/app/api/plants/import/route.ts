@@ -14,7 +14,13 @@ function normalizePlants(value: unknown): (Record<string, unknown> & { name: str
 }
 
 export async function POST(request: NextRequest) {
-  const formData = await request.formData().catch(() => null);
+  // Only read multipart bodies as form data. Calling request.formData() on a
+  // JSON body consumes the stream and made the JSON import path below parse
+  // an empty object and silently import zero plants.
+  const contentType = request.headers.get('content-type') || '';
+  const formData = contentType.includes('multipart/form-data')
+    ? await request.formData().catch(() => null)
+    : null;
   if (formData) {
     const uploaded = formData.get('file');
     if (!(uploaded instanceof File)) {
@@ -46,20 +52,22 @@ export async function POST(request: NextRequest) {
     const plants = await prisma.plant.findMany();
     return NextResponse.json({ success: true, imported: plantsToImport.length, data: plants });
   }
-  const body = await request.json().catch(() => ({}));
+  const body = await request.json().catch(() => null);
+  const plantsToImport = normalizePlants(body);
+  if (!plantsToImport) {
+    return NextResponse.json({ success: false, error: 'JSON must contain a plants array' }, { status: 400 });
+  }
   await ensureSeedData();
   let imported = 0;
-  if (Array.isArray(body.plants)) {
-    for (const p of body.plants) {
-      await prisma.plant.create({
-        data: {
-          ...p,
-          id: p.id || undefined,
-          plantedDate: p.plantedDate ? new Date(p.plantedDate) : undefined
-        }
-      });
-      imported += 1;
-    }
+  for (const p of plantsToImport) {
+    await prisma.plant.create({
+      data: {
+        ...p,
+        id: typeof p.id === 'string' ? p.id : undefined,
+        plantedDate: p.plantedDate ? new Date(String(p.plantedDate)) : undefined
+      }
+    });
+    imported += 1;
   }
   const plants = await prisma.plant.findMany();
   return NextResponse.json({ success: true, imported, data: plants });

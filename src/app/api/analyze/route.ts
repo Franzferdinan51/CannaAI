@@ -596,6 +596,16 @@ export async function POST(request: NextRequest) {
       baseUrl: effectiveBaseUrl,
       observationScope,
       expectedPlantCount,
+      // Auto mode returns a triage block and a full analysis differs from a
+      // triage-only response. plantId is included so a cached result is never
+      // returned before it has been landed on the requested plant, and the
+      // remaining inputs all change the V2 prompt.
+      mode,
+      plantId: body.plantId,
+      urgency,
+      pestDiseaseFocus,
+      additionalNotes,
+      temperatureUnit,
     });
     const cached = analyzeCache.get<any>(cacheKey);
     if (cached) {
