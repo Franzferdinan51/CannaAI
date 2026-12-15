@@ -438,6 +438,49 @@ const GrowCommandDashboard: React.FC = () => {
 
           <Card>
             <CardHeader className="pb-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-[17px]">
+                    <AlertTriangle className="h-5 w-5 text-amber-300" /> Alerts
+                  </CardTitle>
+                  <CardDescription>Unacknowledged alerts from the grow</CardDescription>
+                </div>
+                {data.alerts.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={alertsBusy}
+                    onClick={() => void clearAllAlerts()}
+                    className="h-8 shrink-0 rounded-xl border-amber-400/30 text-amber-200 hover:bg-amber-400/10"
+                  >
+                    <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                    {alertsBusy ? 'Clearing…' : 'Clear alerts'}
+                  </Button>
+                )}
+              </div>
+            </CardHeader>
+            <CardContent>
+              {alertMessage && (
+                <p className="mb-2 text-xs text-white/50" role="status">{alertMessage}</p>
+              )}
+              {data.alerts.length === 0 ? (
+                <p className="py-2 text-sm text-white/35">All quiet in the {roomName}.</p>
+              ) : (
+                <div className="grid gap-2 md:grid-cols-2">
+                  {data.alerts.slice(0, 6).map((alert) => (
+                    <div key={alert.id} className="rounded-2xl border border-amber-400/15 bg-amber-400/[0.04] px-3.5 py-2.5">
+                      <p className="text-sm text-white/80">{alert.message}</p>
+                      <p className="mt-0.5 text-xs text-white/35">{alert.severity} · {formatDateTime(alert.createdAt)}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-3">
               <CardTitle className="flex items-center gap-2 text-[17px]">
                 <Camera className="h-5 w-5 text-emerald-300" /> Latest {roomName} photo
               </CardTitle>
@@ -534,49 +577,6 @@ const GrowCommandDashboard: React.FC = () => {
                   <MessageSquare className="mr-2 h-4 w-4" /> Chat
                 </Button>
               </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <CardTitle className="flex items-center gap-2 text-[17px]">
-                    <AlertTriangle className="h-5 w-5 text-amber-300" /> Alerts
-                  </CardTitle>
-                  <CardDescription>Unacknowledged alerts from the grow</CardDescription>
-                </div>
-                {data.alerts.length > 0 && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={alertsBusy}
-                    onClick={() => void clearAllAlerts()}
-                    className="h-8 shrink-0 rounded-xl border-amber-400/30 text-amber-200 hover:bg-amber-400/10"
-                  >
-                    <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-                    {alertsBusy ? 'Clearing…' : 'Clear alerts'}
-                  </Button>
-                )}
-              </div>
-            </CardHeader>
-            <CardContent>
-              {alertMessage && (
-                <p className="mb-2 text-xs text-white/50" role="status">{alertMessage}</p>
-              )}
-              {data.alerts.length === 0 ? (
-                <p className="py-2 text-sm text-white/35">All quiet in the {roomName}.</p>
-              ) : (
-                <div className="space-y-2">
-                  {data.alerts.slice(0, 6).map((alert) => (
-                    <div key={alert.id} className="rounded-2xl border border-amber-400/15 bg-amber-400/[0.04] px-3.5 py-2.5">
-                      <p className="text-sm text-white/80">{alert.message}</p>
-                      <p className="mt-0.5 text-xs text-white/35">{alert.severity} · {formatDateTime(alert.createdAt)}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
             </CardContent>
           </Card>
         </div>
