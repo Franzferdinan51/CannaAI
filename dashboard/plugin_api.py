@@ -1025,14 +1025,35 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
         chosen = main_path if camera == "main" else sub_path
         if not chosen:
             raise RuntimeError("Spectron snapshot returned no " + camera + " photo path")
-        plant, _active = tools._find_plant(args)
+        plant, active = tools._find_plant(args)
         plant_name = (plant or {}).get("name") or args.get("plantName") or "tent"
+        # The Spectron main/sub cameras frame the whole grow space, not one pot.
+        # When the selected plant shares its location with other active plants,
+        # label the scan for the whole tent instead of one plant.
+        scan_scope = "single"
+        co_plants: list[str] = []
+        if isinstance(plant, dict) and plant.get("locationId"):
+            loc = plant.get("locationId")
+            names = sorted({str(p.get("name")) for p in active
+                            if p.get("locationId") == loc and p.get("name")})
+            if len(names) > 1:
+                scan_scope = "tent"
+                co_plants = names
+                plant_name = " + ".join(names)
+        elif not isinstance(plant, dict) and len(active) > 1:
+            names = sorted({str(p.get("name")) for p in active if p.get("name")})
+            if len(names) > 1:
+                scan_scope = "tent"
+                co_plants = names
+                plant_name = " + ".join(names)
         temperature, humidity = tools._latest_environment()
         report = {
             "mode": "hermes-agent",
             "capturedAt": datetime.now(timezone.utc).isoformat(),
             "camera": camera,
             "plantName": plant_name,
+            "scanScope": scan_scope,
+            "coPlants": co_plants,
             "plant": ({"id": plant.get("id"), "name": plant.get("name"),
                        "stage": plant.get("stage"), "strain": plant.get("strain")}
                       if isinstance(plant, dict) else None),
