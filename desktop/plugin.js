@@ -9,6 +9,24 @@ import { jsx, jsxs } from 'react/jsx-runtime';
 
 const ID = 'cannaai-system';
 const PATH = '/cannaai';
+
+// External links must go through the Desktop SDK's ctx.os.openExternal —
+// a plain <a target="_blank"> is denied by the Electron popup guard, and the
+// WebUI chip was dead/misfiring instead of opening the browser.
+let OPEN_EXTERNAL = null;
+function openExternally(url) {
+  if (!url) return;
+  if (OPEN_EXTERNAL) { void OPEN_EXTERNAL(url); return; }
+  try { window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* ignore */ }
+}
+function WebAnchor({ href, className, children }) {
+  return jsx('a', {
+    href,
+    className,
+    onClick: (event) => { event.preventDefault(); openExternally(href); },
+    children,
+  });
+}
 const PREFS_KEY = 'cannaai-plugin-prefs-v1';
 const SCAN_SENT_KEY = 'cannaai-scan-agent-sent-job';
 const SCAN_JOB_KEY = 'cannaai-scan-active-job';
@@ -550,10 +568,8 @@ function PlantCard({ plant, analysis, onJournal, onOpenPhoto, webUrl, busy }) {
             className: chipClass,
             children: [jsx(Glyph, { name: 'leaf', className: 'h-3 w-3' }), 'Log feeding'],
           }),
-          webUrl ? jsxs('a', {
+          webUrl ? jsx(WebAnchor, {
             href: webUrl + '/plants',
-            target: '_blank',
-            rel: 'noreferrer',
             className: chipClass,
             children: ['Open plant', jsx(Glyph, { name: 'external', className: 'h-3 w-3' })],
           }) : null,
@@ -656,7 +672,7 @@ function ControllersSection({ controllers, climate, webUrl }) {
   if (!hasAny) return null;
   return jsxs('section', { className: 'rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) p-3.5 space-y-2.5', children: [
     jsx(SectionTitle, { title: 'Environment controls', icon: 'fan', count: list.length || ports.length, children:
-      webUrl ? jsx('a', { href: webUrl + '/', target: '_blank', rel: 'noreferrer', className: chipClass, children: ['Adjust in WebUI', jsx(Glyph, { name: 'external', className: 'h-3 w-3' })] }) : null,
+      webUrl ? jsx(WebAnchor, { href: webUrl + '/', className: chipClass, children: ['Adjust in WebUI', jsx(Glyph, { name: 'external', className: 'h-3 w-3' })] }) : null,
     }),
     jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Read-only view of AC Infinity ports. Change levels in the CannaAI WebUI.' }),
     list.length ? list.map((c) => jsxs('div', { key: c.sensorId || c.name, className: 'space-y-1.5', children: [
@@ -693,10 +709,8 @@ function WebLinks({ webUrl }) {
   ];
   return jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
     jsx('span', { className: 'text-[10.5px] uppercase tracking-wider text-(--ui-text-tertiary)', children: 'WebUI' }),
-    links.map(([label, path]) => jsxs('a', {
+    links.map(([label, path]) => jsx(WebAnchor, {
       href: webUrl + path,
-      target: '_blank',
-      rel: 'noreferrer',
       className: chipClass,
       children: [label, jsx(Glyph, { name: 'external', className: 'h-3 w-3' })],
     }, path)),
@@ -1143,7 +1157,7 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
       style: accentBorder,
       children: [
         jsx(SectionTitle, { title: 'Latest photo', icon: 'camera', children:
-          webUrl ? jsx('a', { href: webUrl + '/plants', target: '_blank', rel: 'noreferrer', className: chipClass, children: ['Open plants', jsx(Glyph, { name: 'external', className: 'h-3 w-3' })] }) : null,
+          webUrl ? jsx(WebAnchor, { href: webUrl + '/plants', className: chipClass, children: ['Open plants', jsx(Glyph, { name: 'external', className: 'h-3 w-3' })] }) : null,
         }),
         latestPhoto ? jsxs('div', { className: 'grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3 items-start', children: [
           jsx('button', {
@@ -1535,8 +1549,8 @@ function HealthReportsTab({ data, webUrl, prefs, update, scanState, onStartScan 
     ] }),
 
     jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
-      webUrl ? jsxs('a', { href: webUrl + '/scanner', target: '_blank', rel: 'noreferrer', className: chipClass, children: ['Scan a plant in WebUI', jsx(Glyph, { name: 'external', className: 'h-3 w-3' })] }) : null,
-      webUrl ? jsxs('a', { href: webUrl + '/plants', target: '_blank', rel: 'noreferrer', className: chipClass, children: ['Open plants in WebUI', jsx(Glyph, { name: 'external', className: 'h-3 w-3' })] }) : null,
+      webUrl ? jsx(WebAnchor, { href: webUrl + '/scanner', className: chipClass, children: ['Scan a plant in WebUI', jsx(Glyph, { name: 'external', className: 'h-3 w-3' })] }) : null,
+      webUrl ? jsx(WebAnchor, { href: webUrl + '/plants', className: chipClass, children: ['Open plants in WebUI', jsx(Glyph, { name: 'external', className: 'h-3 w-3' })] }) : null,
     ] }),
     jsx(WebLinks, { webUrl }),
   ] });
@@ -2056,10 +2070,8 @@ function Page({ ctx, mounted }) {
                 jsx(Glyph, { name: 'chevron', className: 'h-3 w-3 transition-transform ' + (optionsOpen ? 'rotate-90' : '') }),
               ],
             }),
-            data && data.webUrl ? jsxs('a', {
+            data && data.webUrl ? jsx(WebAnchor, {
               href: data.webUrl,
-              target: '_blank',
-              rel: 'noreferrer',
               className: 'inline-flex items-center gap-1 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) px-2.5 py-1.5 text-[12px] font-medium text-(--ui-text-secondary) transition-colors hover:text-(--ui-text-primary)',
               children: ['WebUI', jsx(Glyph, { name: 'external', className: 'h-3.5 w-3.5' })],
             }) : null,
@@ -2161,6 +2173,9 @@ export default {
   defaultEnabled: true,
   register(ctx) {
     let disposed = false;
+    OPEN_EXTERNAL = (url) => (ctx && ctx.os && typeof ctx.os.openExternal === 'function'
+      ? ctx.os.openExternal(url)
+      : Promise.resolve(false));
     function ScopedPage() {
       const connection = ctx.source || 'local';
       const mounted = () => !disposed;
