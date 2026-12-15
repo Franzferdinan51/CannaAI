@@ -406,11 +406,19 @@ def _compact_controllers(raw) -> list:
         devices = []
         for d in c.get("devices") or []:
             if isinstance(d, dict):
+                current_on = bool(d.get("currentOn"))
+                mode = d.get("mode")
+                # AC Infinity controllers under program/AI control report
+                # mode "OFF"/loadState 0 even while a port is driving; the
+                # speed-derived currentOn is the truthful signal. Don't
+                # forward an "OFF" label that contradicts an active port.
+                if current_on and isinstance(mode, str) and mode.strip().upper() == "OFF":
+                    mode = None
                 devices.append({
                     "port": d.get("port"),
                     "name": d.get("name") or f"Port {d.get('port')}",
-                    "mode": d.get("mode"),
-                    "currentOn": bool(d.get("currentOn")),
+                    "mode": mode,
+                    "currentOn": current_on,
                     "currentSpeed": d.get("currentSpeed"),
                     "dutyPct": d.get("dutyPct"),
                     "avgSpeed": d.get("avgSpeed"),

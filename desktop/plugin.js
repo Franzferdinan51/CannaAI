@@ -642,6 +642,13 @@ function JournalSection({ plants, entries, onSubmit, focusTick, busy }) {
   ] });
 }
 
+// AC Infinity controllers under program/AI control can report mode "OFF"
+// (loadState 0) while the port is actually driving; currentOn is derived
+// from speed, so suppress an OFF label that contradicts it.
+function isConflictingOffMode(d) {
+  return !!(d && d.currentOn && typeof d.mode === 'string' && d.mode.trim().toUpperCase() === 'OFF');
+}
+
 function ControllersSection({ controllers, climate, webUrl }) {
   const list = Array.isArray(controllers) ? controllers : [];
   const ports = climate && Array.isArray(climate.ports) ? climate.ports : [];
@@ -663,7 +670,7 @@ function ControllersSection({ controllers, climate, webUrl }) {
           jsx(StatusDot, { tone: d.currentOn ? 'ok' : 'neutral' }),
           jsxs('div', { className: 'min-w-0 flex-1', children: [
             jsx('p', { className: 'text-[11.5px] truncate', children: d.name + (d.port != null ? ' · port ' + d.port : '') }),
-            jsx('p', { className: 'text-[10px] text-(--ui-text-tertiary)', children: [d.currentOn ? 'on' : 'off', d.mode ? d.mode : null, d.currentSpeed != null ? 'speed ' + d.currentSpeed : null, typeof d.dutyPct === 'number' ? 'avg ' + d.dutyPct + '%' : null].filter(Boolean).join(' · ') }),
+            jsx('p', { className: 'text-[10px] text-(--ui-text-tertiary)', children: [d.currentOn ? 'on' : 'off', isConflictingOffMode(d) ? null : (d.mode ? d.mode : null), d.currentSpeed != null ? 'speed ' + d.currentSpeed : null, typeof d.dutyPct === 'number' ? 'avg ' + d.dutyPct + '%' : null].filter(Boolean).join(' · ') }),
           ] }),
           typeof d.dutyPct === 'number' ? jsx('div', { className: 'h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-(--ui-stroke-tertiary)', children: jsx('div', { className: 'h-full rounded-full', style: { width: Math.max(0, Math.min(100, d.dutyPct)) + '%', background: 'var(--ui-accent)' } }) }) : null,
         ],
