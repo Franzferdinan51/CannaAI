@@ -151,12 +151,12 @@ export function ImportWizard({ onClose, onImportComplete }: ImportWizardProps) {
                           id="file-upload"
                           type="file"
                           className="sr-only"
-                          accept=".json,.csv,.xml,.xlsx,.zip"
+                          accept=".json"
                           onChange={handleFileChange}
                         />
                       </Label>
                       <p className="text-xs text-muted-foreground mt-1">
-                        Supported formats: JSON, CSV, XML, XLSX, ZIP
+                        Supported format: JSON (.json)
                       </p>
                     </div>
                     {file && (

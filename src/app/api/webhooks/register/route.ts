@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createWebhookSubscription } from '@/lib/webhooks';
+import { createWebhookSubscription, assertHttpWebhookUrl } from '@/lib/webhooks';
 import { getLogger } from '@/lib/logger';
 
 // Rate limiting map
@@ -7,6 +7,16 @@ const rateLimitMap = new Map<string, { count: number; resetTime: number }>();
 
 function checkRateLimit(clientIP: string, limit: number = 10, windowMs: number = 3600000): boolean {
   const now = Date.now();
+  if (rateLimitMap.size > 1000) {
+    for (const [key, entry] of rateLimitMap) {
+      if (now > entry.resetTime) rateLimitMap.delete(key);
+    }
+    while (rateLimitMap.size > 1000) {
+      const oldest = rateLimitMap.keys().next().value;
+      if (oldest === undefined) break;
+      rateLimitMap.delete(oldest);
+    }
+  }
   const clientData = rateLimitMap.get(clientIP);
 
   if (!clientData || now > clientData.resetTime) {
@@ -51,10 +61,10 @@ export async function POST(request: NextRequest) {
 
     // Validate URL
     try {
-      new URL(body.url);
+      assertHttpWebhookUrl(body.url);
     } catch (error) {
       return NextResponse.json(
-        { success: false, error: 'Invalid URL format' },
+        { success: false, error: error instanceof Error ? error.message : 'Invalid URL format' },
         { status: 400 }
       );
     }

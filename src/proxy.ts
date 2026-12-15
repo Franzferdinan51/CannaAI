@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { applySecurityHeaders, securityHeadersConfig } from '@/lib/security-headers';
+import { tokensEqual, extractApiToken } from '@/lib/secure-compare';
+import { apiAuthLimiter } from '@/lib/auth-rate-limit';
 
 export function isSensitiveMutation(pathname: string, method: string): boolean {
   return method !== 'GET' && method !== 'OPTIONS' && (
@@ -55,11 +57,18 @@ export function proxy(request: NextRequest) {
     // Browser CORS preflights do not carry the eventual Authorization header.
     // They may validate the allowlist here; the actual request remains gated.
     if (requireApiToken && request.method !== 'OPTIONS' && !publicApiPaths.has(request.nextUrl.pathname)) {
-      const authorization = request.headers.get('authorization') ?? '';
-      const bearerToken = authorization.startsWith('Bearer ')
-        ? authorization.slice('Bearer '.length)
-        : '';
-      const suppliedToken = request.headers.get('x-cannaai-api-token') ?? bearerToken;
+      const clientKey = (request.headers.get('x-forwarded-for') ?? '').split(',')[0].trim()
+        || (request.headers.get('x-real-ip') ?? '').trim()
+        || 'local';
+      const blockedFor = apiAuthLimiter.retryAfterSeconds(clientKey);
+      if (blockedFor > 0) {
+        return NextResponse.json(
+          { success: false, error: 'Too many failed authentication attempts', code: 'RATE_LIMITED' },
+          { status: 429, headers: { 'Retry-After': String(blockedFor) } }
+        );
+      }
+
+      const suppliedToken = extractApiToken(request.headers);
 
       if (!configuredToken) {
         return NextResponse.json(
@@ -68,12 +77,14 @@ export function proxy(request: NextRequest) {
         );
       }
 
-      if (suppliedToken !== configuredToken) {
+      if (!tokensEqual(suppliedToken, configuredToken)) {
+        apiAuthLimiter.recordFailure(clientKey);
         return NextResponse.json(
           { success: false, error: 'Authentication required', code: 'UNAUTHORIZED' },
           { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } }
         );
       }
+      apiAuthLimiter.recordSuccess(clientKey);
     }
 
     // SOCKET_IO_ORIGINS is the documented deployment setting and is shared

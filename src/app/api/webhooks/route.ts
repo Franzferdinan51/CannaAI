@@ -7,6 +7,16 @@ const rateLimitMap = new Map<string, { count: number; resetTime: number }>();
 
 function checkRateLimit(clientIP: string, limit: number = 100, windowMs: number = 60000): boolean {
   const now = Date.now();
+  if (rateLimitMap.size > 1000) {
+    for (const [key, entry] of rateLimitMap) {
+      if (now > entry.resetTime) rateLimitMap.delete(key);
+    }
+    while (rateLimitMap.size > 1000) {
+      const oldest = rateLimitMap.keys().next().value;
+      if (oldest === undefined) break;
+      rateLimitMap.delete(oldest);
+    }
+  }
   const clientData = rateLimitMap.get(clientIP);
 
   if (!clientData || now > clientData.resetTime) {

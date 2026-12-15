@@ -56,17 +56,35 @@ export function verifySignature(payload: string, signature: string, secret: stri
   );
 }
 
+/** Reject URLs that would make the server talk to anything but HTTP(S) —
+ *  fetch() would otherwise accept file:, data:, etc. or odd schemes and the
+ *  error surface differs per runtime. */
+export function assertHttpWebhookUrl(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.trim() === '') throw new Error('Invalid webhook URL');
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error('Invalid webhook URL');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('Webhook URL must use http or https');
+  }
+  return raw;
+}
+
+/** Strip the HMAC signing secret before a webhook row leaves the API. */
+export function publicWebhook<T extends Record<string, any>>(webhook: T): Omit<T, 'secret'> {
+  const { secret: _secret, ...rest } = webhook;
+  return rest;
+}
+
 // Create webhook subscription
 export async function createWebhookSubscription(
   data: CreateWebhookSubscription
 ): Promise<any> {
   // Validate URL
-  let url: URL;
-  try {
-    url = new URL(data.url);
-  } catch (error) {
-    throw new Error('Invalid webhook URL');
-  }
+  assertHttpWebhookUrl(data.url);
 
   // Generate secret if not provided
   const secret = data.secret || crypto.randomBytes(32).toString('hex');
@@ -113,13 +131,13 @@ export async function getWebhookSubscription(id: string): Promise<any> {
   return webhook;
 }
 
-// List webhook subscriptions
+// List webhook subscriptions (signing secrets stay server-side)
 export async function listWebhookSubscriptions(): Promise<any[]> {
   const webhooks = await prisma.webhookSubscription.findMany({
     orderBy: { createdAt: 'desc' }
   });
 
-  return webhooks;
+  return webhooks.map((webhook) => publicWebhook(webhook));
 }
 
 // Update webhook subscription
@@ -131,12 +149,8 @@ export async function updateWebhookSubscription(
 
   if (data.name) updateData.name = data.name;
   if (data.url) {
-    try {
-      new URL(data.url);
-      updateData.url = data.url;
-    } catch (error) {
-      throw new Error('Invalid webhook URL');
-    }
+    assertHttpWebhookUrl(data.url);
+    updateData.url = data.url;
   }
   if (data.secret) updateData.secret = data.secret;
   if (data.events) updateData.events = JSON.stringify(data.events);

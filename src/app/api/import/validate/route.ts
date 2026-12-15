@@ -4,9 +4,8 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { importManager, ImportOptions } from '@/lib/export-import-utils';
-import { readFileSync, existsSync } from 'fs';
-import { join } from 'path';
+import { importManager, ImportOptions, resolveImportFilePath, MAX_IMPORT_FILE_SIZE } from '@/lib/export-import-utils';
+import { readFileSync, existsSync, statSync } from 'fs';
 import { getLogger } from '@/lib/logger';
 
 export async function POST(request: NextRequest) {
@@ -21,13 +20,22 @@ export async function POST(request: NextRequest) {
       }, { status: 400 });
     }
 
-    const filepath = join(process.cwd(), 'uploads', 'imports', fileId);
+    let filepath: string;
+    try {
+      filepath = resolveImportFilePath(fileId);
+    } catch {
+      return NextResponse.json({ success: false, error: 'Invalid file ID' }, { status: 400 });
+    }
 
     if (!existsSync(filepath)) {
       return NextResponse.json({
         success: false,
         error: 'Uploaded file not found'
       }, { status: 404 });
+    }
+
+    if (statSync(filepath).size > MAX_IMPORT_FILE_SIZE) {
+      return NextResponse.json({ success: false, error: 'Uploaded file is too large' }, { status: 413 });
     }
 
     // Read file
@@ -41,8 +49,8 @@ export async function POST(request: NextRequest) {
       } else {
         return NextResponse.json({
           success: false,
-          error: 'Invalid file format. Expected JSON, XML, CSV, or ZIP',
-          supportedFormats: ['JSON', 'XML', 'CSV', 'ZIP']
+          error: 'Invalid file format. Import files must be JSON.',
+          supportedFormats: ['JSON']
         }, { status: 400 });
       }
     } catch (parseError) {

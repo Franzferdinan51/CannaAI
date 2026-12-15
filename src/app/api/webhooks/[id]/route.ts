@@ -3,7 +3,8 @@ import {
   getWebhookSubscription,
   updateWebhookSubscription,
   deleteWebhookSubscription,
-  sendWebhookTest
+  sendWebhookTest,
+  assertHttpWebhookUrl,
 } from '@/lib/webhooks';
 import { getLogger } from '@/lib/logger';
 
@@ -48,10 +49,10 @@ export async function PUT(request: NextRequest, { params }: Params) {
     // Validate URL if provided
     if (body.url) {
       try {
-        new URL(body.url);
+        assertHttpWebhookUrl(body.url);
       } catch (error) {
         return NextResponse.json(
-          { success: false, error: 'Invalid URL format' },
+          { success: false, error: error instanceof Error ? error.message : 'Invalid URL format' },
           { status: 400 }
         );
       }

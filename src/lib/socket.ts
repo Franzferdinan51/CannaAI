@@ -1,5 +1,6 @@
 import { Server, Socket } from 'socket.io';
 import { getLogger } from './logger';
+import { tokensEqual } from './secure-compare';
 
 const log = getLogger().child({ tag: '[SOCKET]' });
 
@@ -26,7 +27,7 @@ export const setupSocket = (io: Server, options: SocketOptions = {}) => {
     if (options.enableAuth) {
       const token = getSocketToken(socket);
       const expected = process.env.SOCKET_IO_TOKEN || process.env.CANNAAI_API_TOKEN;
-      if (!token || !expected || token !== expected) {
+      if (!token || !expected || !tokensEqual(token, expected)) {
         socket.disconnect(true);
         return;
       }

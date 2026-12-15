@@ -38,28 +38,42 @@ export async function POST(request: NextRequest) {
       }, { status: 400 });
     }
 
-    // Validate file type
-    const allowedTypes = [
-      'application/json',
-      'text/csv',
-      'application/xml',
-      'application/zip',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    ];
-
-    if (!allowedTypes.includes(file.type)) {
-      return NextResponse.json({
-        success: false,
-        error: 'Unsupported file type',
-        supportedTypes: allowedTypes
-      }, { status: 400 });
-    }
-
     if (file.size > MAX_IMPORT_FILE_SIZE) {
       return NextResponse.json({
         success: false,
         error: 'File exceeds the maximum upload size'
       }, { status: 413 });
+    }
+
+    const fileBuffer = Buffer.from(await file.arrayBuffer());
+    if (fileBuffer.length > MAX_IMPORT_FILE_SIZE) {
+      return NextResponse.json({
+        success: false,
+        error: 'File exceeds the maximum upload size'
+      }, { status: 413 });
+    }
+
+    // The validator and importer parse JSON only. Browsers frequently send
+    // `.json` as text/plain or with an empty MIME type, so accept that when
+    // the content actually looks like JSON instead of rejecting by MIME alone.
+    const jsonTypes = ['application/json', 'text/json', 'text/plain', 'application/octet-stream', ''];
+    const looksLikeJson = () => {
+      const head = fileBuffer.subarray(0, 64).toString('utf8').trimStart();
+      return head.startsWith('{') || head.startsWith('[');
+    };
+    if (!jsonTypes.includes(file.type) && !file.name.toLowerCase().endsWith('.json')) {
+      return NextResponse.json({
+        success: false,
+        error: 'Unsupported file type. Import files must be JSON.',
+        supportedTypes: ['application/json']
+      }, { status: 400 });
+    }
+    if (!looksLikeJson()) {
+      return NextResponse.json({
+        success: false,
+        error: 'File does not contain JSON data. Import files must be JSON.',
+        supportedTypes: ['application/json']
+      }, { status: 400 });
     }
 
     // Create uploads directory if not exists
@@ -73,13 +87,6 @@ export async function POST(request: NextRequest) {
     const filename = importId;
     const filepath = resolveImportFilePath(importId);
 
-    const fileBuffer = Buffer.from(await file.arrayBuffer());
-    if (fileBuffer.length > MAX_IMPORT_FILE_SIZE) {
-      return NextResponse.json({
-        success: false,
-        error: 'File exceeds the maximum upload size'
-      }, { status: 413 });
-    }
     writeFileSync(filepath, fileBuffer, { flag: 'wx', mode: 0o600 });
 
     return NextResponse.json({
