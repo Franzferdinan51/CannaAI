@@ -757,6 +757,30 @@ def log_journal(payload: dict | None = Body(default=None)):
         return _mutate_error(exc, "journal entry failed")
 
 
+# Optional "Hermes" analysis mode: the active Hermes agent (whatever model the
+# session is on) analyzes scans itself instead of CannaAI's LM Studio model.
+# Stored plugin-side because CannaAI has no such model/provider entry.
+HERMES_MODEL_ID = "__hermes__"
+HERMES_MODEL_LABEL = "Hermes (this agent)"
+_AI_MODE_PATH = Path.home() / ".hermes" / "cache" / "cannaai-system-ai-mode.json"
+
+
+def _ai_mode_is_hermes() -> bool:
+    try:
+        saved = json.loads(_AI_MODE_PATH.read_text())
+        return isinstance(saved, dict) and saved.get("visionMode") == "hermes"
+    except Exception:
+        return False
+
+
+def _set_ai_mode(mode: str) -> None:
+    try:
+        _AI_MODE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _AI_MODE_PATH.write_text(json.dumps({"visionMode": "hermes" if mode == "hermes" else "cannaai"}))
+    except Exception:
+        pass
+
+
 def _ai_settings() -> tuple[dict, dict]:
     resp = _send_json("GET", "/api/settings", timeout=12.0)
     data = resp if isinstance(resp, dict) else {}
@@ -825,6 +849,13 @@ def _ai_payload(*, include_models: bool) -> dict:
         seen = {m["id"] for m in models}
         if effective_id and effective_id not in seen:
             models.insert(0, {"id": effective_id, "name": effective_id, "capabilities": ["vision"]})
+        # Always offer Hermes itself as an extra choice: scans then run on the
+        # active Hermes agent (the session's current model), not a CannaAI model.
+        models.insert(0, {"id": HERMES_MODEL_ID, "name": HERMES_MODEL_LABEL,
+                          "capabilities": ["vision", "image-analysis"]})
+        if _ai_mode_is_hermes():
+            out["current"]["visionModel"] = HERMES_MODEL_ID
+            out["effectiveVisionModel"] = {"model": HERMES_MODEL_ID, "source": "hermes-agent"}
         out["models"] = models
         out["modelsSuccess"] = models_success
         out["modelsMessage"] = models_message
@@ -856,6 +887,26 @@ def set_ai_model(payload: dict | None = Body(default=None)):
             updates[field] = value
     if not updates:
         return {"success": False, "error": "nothing to update — send visionModel and/or chatModel"}
+    if updates.get("visionModel") == HERMES_MODEL_ID:
+        # Plugin-side only: CannaAI has no such model; scans will be handed
+        # to the active Hermes agent for analysis instead of CannaAI vision.
+        _set_ai_mode("hermes")
+        settings, _raw = _ai_settings()
+        current = settings.get("jobModels") if isinstance(settings.get("jobModels"), dict) else {}
+        return {
+            "success": True,
+            "provider": "hermes",
+            "jobModels": {
+                "chatModel": str(current.get("chatModel") or ""),
+                "visionModel": HERMES_MODEL_ID,
+                "agentModel": str(current.get("agentModel") or ""),
+            },
+            "effectiveVisionModel": {"model": HERMES_MODEL_ID, "source": "hermes-agent"},
+            "message": "Hermes agent will analyze scans",
+        }
+    if "visionModel" in updates:
+        # Any explicit model choice leaves Hermes mode and restores CannaAI vision.
+        _set_ai_mode("cannaai")
     try:
         settings, _raw = _ai_settings()
         current = settings.get("jobModels") if isinstance(settings.get("jobModels"), dict) else {}
@@ -947,6 +998,97 @@ def _scan_public(state: dict) -> dict:
     return out
 
 
+def _run_hermes_scan_job(job_id: str, args: dict) -> None:
+    """Hermes analysis mode: capture fresh Spectron still(s) only; the active
+    Hermes agent analyzes them itself (whatever model the session is on)."""
+    started = time.time()
+    with _scan_lock:
+        _scan_state.update({
+            "jobId": job_id,
+            "status": "running",
+            "scanning": True,
+            "startedAt": _scan_state.get("startedAt"),
+            "plantName": args.get("plantName") or "",
+            "camera": args.get("camera") or "main",
+            "error": None,
+            "progress": "Hermes mode: capturing a fresh Spectron photo for your agent to analyze. This takes 1–5 minutes.",
+        })
+        _persist_scan_state(_scan_state)
+    try:
+        tools = _load_scan_tools()
+        structured, snap_text, snap_err = tools._spectron_snapshot_structured()
+        if snap_err:
+            raise RuntimeError("Spectron snapshot failed: " + str(snap_err)[:300])
+        camera = args.get("camera") or "main"
+        main_path = tools._extract_snapshot_path(structured, snap_text, "main")
+        sub_path = tools._extract_snapshot_path(structured, snap_text, "sub")
+        chosen = main_path if camera == "main" else sub_path
+        if not chosen:
+            raise RuntimeError("Spectron snapshot returned no " + camera + " photo path")
+        plant, _active = tools._find_plant(args)
+        plant_name = (plant or {}).get("name") or args.get("plantName") or "tent"
+        temperature, humidity = tools._latest_environment()
+        report = {
+            "mode": "hermes-agent",
+            "capturedAt": datetime.now(timezone.utc).isoformat(),
+            "camera": camera,
+            "plantName": plant_name,
+            "plant": ({"id": plant.get("id"), "name": plant.get("name"),
+                       "stage": plant.get("stage"), "strain": plant.get("strain")}
+                      if isinstance(plant, dict) else None),
+            "photos": {"main": main_path, "sub": sub_path, "chosen": chosen},
+            "environment": {"temperatureF": temperature, "humidity": humidity},
+            "requested": {
+                "leafSymptoms": args.get("leafSymptoms") or "",
+                "additionalNotes": args.get("additionalNotes") or "",
+            },
+            "instructions": "Analyze the captured photo(s) with the current Hermes agent model; provide a detailed grower assessment.",
+        }
+        report_dir = Path.home() / ".hermes" / "cache" / "cannaai-scans"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        report_path = report_dir / f"hermes-scan-{job_id}.json"
+        report_path.write_text(json.dumps(report, default=str, indent=2))
+        result = {
+            "success": True,
+            "agentAnalyze": True,
+            "provider": "hermes",
+            "model": "Hermes agent (current session model)",
+            "plant": {"name": plant_name},
+            "photo": {"main": main_path, "sub": sub_path, "chosen": chosen},
+            "environment": {"temperatureF": temperature, "humidity": humidity},
+            "summary": {
+                "diagnosis": "Awaiting analysis by the active Hermes agent",
+                "healthScore": None,
+                "severity": None,
+                "urgency": None,
+                "confidence": None,
+                "issues": [],
+            },
+            "report": report,
+            "fullReportPath": str(report_path),
+        }
+        with _scan_lock:
+            _scan_state.update({
+                "status": "done",
+                "scanning": False,
+                "finishedAt": datetime.now(timezone.utc).isoformat(),
+                "durationSeconds": round(time.time() - started, 1),
+                "result": result,
+                "error": None,
+            })
+            _persist_scan_state(_scan_state)
+    except Exception as exc:  # noqa: BLE001
+        with _scan_lock:
+            _scan_state.update({
+                "status": "error",
+                "scanning": False,
+                "finishedAt": datetime.now(timezone.utc).isoformat(),
+                "durationSeconds": round(time.time() - started, 1),
+                "error": (str(exc).replace("HTTP ", "") or "scan failed")[:500],
+            })
+            _persist_scan_state(_scan_state)
+
+
 def _run_scan_job(job_id: str, args: dict) -> None:
     started = time.time()
     with _scan_lock:
@@ -1027,7 +1169,8 @@ def start_scan(payload: dict | None = Body(default=None)):
             "error": None,
         })
         _persist_scan_state(_scan_state)
-    threading.Thread(target=_run_scan_job, args=(job_id, args), daemon=True, name="cannaai-scan").start()
+    target = _run_hermes_scan_job if _ai_mode_is_hermes() else _run_scan_job
+    threading.Thread(target=target, args=(job_id, args), daemon=True, name="cannaai-scan").start()
     return {"success": True, "scanning": True, "jobId": job_id}
 
 

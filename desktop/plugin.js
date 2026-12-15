@@ -1640,7 +1640,8 @@ function Page({ ctx, mounted }) {
         return;
       }
       const job = res.jobModels || {};
-      const eff = res.effectiveVisionModel && res.effectiveVisionModel.model ? res.effectiveVisionModel.model : '';
+      const effRaw = res.effectiveVisionModel && res.effectiveVisionModel.model ? res.effectiveVisionModel.model : '';
+      const eff = effRaw === '__hermes__' ? 'Hermes (this agent)' : effRaw;
       setModelState((s) => {
         const cur = s.data ? { ...s.data } : {};
         cur.current = { ...(cur.current || {}), visionModel: job.visionModel || '', chatModel: job.chatModel || '', agentModel: job.agentModel || (cur.current && cur.current.agentModel) || '' };
@@ -1667,6 +1668,48 @@ function Page({ ctx, mounted }) {
   const handoffScanReport = useCallback(async (job) => {
     if (!job || job.status !== 'done' || !job.jobId || !job.result) return;
     const result = job.result;
+    if (result.agentAnalyze) {
+      let alreadyDone = false;
+      try { alreadyDone = window.localStorage.getItem(SCAN_SENT_KEY) === job.jobId; } catch { /* ignore */ }
+      if (alreadyDone) {
+        if (mounted()) setScanState((s) => ({ ...s, handoff: 'sent' }));
+        return;
+      }
+      try { window.localStorage.setItem(SCAN_SENT_KEY, job.jobId); } catch { /* ignore */ }
+      const photo = result.photo || {};
+      const env = result.environment || {};
+      const req = (result.report && result.report.requested) || {};
+      const lines = [
+        'Hermes scan captured fresh Spectron photo(s) for ' + ((result.plant && result.plant.name) || job.plantName || 'the tent') + ' (' + (job.camera || 'main') + ' view). You are the analysis model for this scan — analyze the photo yourself now with your current model.',
+        'Do NOT call cannaai_scan or cannaai_analyze (they would re-run CannaAI\'s LM Studio model). Instead call vision_analyze directly on the captured image file(s), inspect the pixels yourself, and use read-only CannaAI sensor tools if helpful.',
+        photo.chosen ? 'Chosen photo: ' + photo.chosen : null,
+        photo.main || photo.sub ? 'Captured photos: main=' + (photo.main || 'none') + ' · sub=' + (photo.sub || 'none') : null,
+        (env.temperatureF != null || env.humidity != null) ? 'Environment at capture: ' + (env.temperatureF != null ? env.temperatureF + ' °F' : 'temp n/a') + ' · ' + (env.humidity != null ? env.humidity + '% RH' : 'RH n/a') : null,
+        req.leafSymptoms ? 'Grower-reported symptoms: ' + req.leafSymptoms : null,
+        req.additionalNotes ? 'Additional notes: ' + req.additionalNotes : null,
+        result.fullReportPath ? 'Scan context JSON: ' + result.fullReportPath : null,
+        'Reply in chat with a detailed grower-style assessment: health verdict, visible issues, bud development for the stage, pest/disease signs, and what to watch. State limitations when the photo cannot show something.',
+      ].filter(Boolean);
+      const sid = host.state && host.state.activeSessionId ? host.state.activeSessionId.get() : null;
+      if (!sid) {
+        if (mounted()) setScanState((s) => ({ ...s, handoff: 'no-session' }));
+        return;
+      }
+      try {
+        if (host.request) {
+          await host.request('prompt.submit', {
+            session_id: sid,
+            text: lines.join('\n'),
+            display_kind: 'hidden',
+            input_id: 'cannaai-hermes-' + job.jobId,
+          });
+        }
+        if (mounted()) setScanState((s) => ({ ...s, handoff: 'sent' }));
+      } catch (err) {
+        if (mounted()) setScanState((s) => ({ ...s, handoff: 'failed:' + (err && err.message ? err.message : 'could not reach chat') }));
+      }
+      return;
+    }
     let already = false;
     try { already = window.localStorage.getItem(SCAN_SENT_KEY) === job.jobId; } catch { /* ignore */ }
     if (already) {
@@ -1991,7 +2034,7 @@ function Page({ ctx, mounted }) {
               return jsx('select', {
                 value: explicit,
                 disabled: modelState.saving,
-                title: 'Switch the plant analysis model' + (effId ? ' — current: ' + effId : ''),
+                title: 'Switch the plant analysis model' + (effId ? ' — current: ' + (effId === '__hermes__' ? 'Hermes (this agent)' : effId) : ''),
                 'aria-label': 'Switch plant analysis model',
                 onChange: (e) => { void saveModel({ visionModel: e.target.value }); },
                 className: 'max-w-[170px] rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) px-2 py-1.5 text-[11.5px] text-(--ui-text-secondary) outline-none focus:border-(--ui-accent) disabled:opacity-50',
