@@ -4,35 +4,72 @@ import { getLogger } from '@/lib/logger';
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ success: false, error: 'Request body must be JSON' }, { status: 400 });
+    }
     const { task, date } = body;
 
+    const parseDate = (value: unknown, label: string): Date | null => {
+      if (value === undefined || value === null || value === '') return new Date();
+      const parsed = new Date(value as string);
+      if (Number.isNaN(parsed.getTime())) return null;
+      void label;
+      return parsed;
+    };
+
     switch (task) {
-      case 'generate-daily-report':
-        const reportDate = date ? new Date(date) : new Date();
+      case 'generate-daily-report': {
+        const reportDate = parseDate(date, 'date');
+        if (!reportDate) {
+          return NextResponse.json({ success: false, error: 'Invalid date' }, { status: 400 });
+        }
         await generateDailyReport(reportDate);
         return NextResponse.json({
           success: true,
           message: `Generated daily report for ${reportDate.toISOString().split('T')[0]}`,
         });
+      }
 
-      case 'cleanup-data':
-        const retentionDays = body.retentionDays || 90;
+      case 'cleanup-data': {
+        const rawDays = body.retentionDays ?? 90;
+        const retentionDays = Number(rawDays);
+        if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+          return NextResponse.json(
+            { success: false, error: 'retentionDays must be an integer between 1 and 3650' },
+            { status: 400 },
+          );
+        }
         await cleanupOldData(retentionDays);
         return NextResponse.json({
           success: true,
           message: `Cleaned up data older than ${retentionDays} days`,
         });
+      }
 
-      case 'aggregate-data':
-        const aggPeriod = body.period || 'daily';
-        const startDate = body.startDate ? new Date(body.startDate) : new Date();
-        const endDate = body.endDate ? new Date(body.endDate) : new Date();
+      case 'aggregate-data': {
+        const allowedPeriods = ['hourly', 'daily', 'weekly', 'monthly'];
+        const aggPeriod = String(body.period || 'daily');
+        if (!allowedPeriods.includes(aggPeriod)) {
+          return NextResponse.json(
+            { success: false, error: `period must be one of: ${allowedPeriods.join(', ')}` },
+            { status: 400 },
+          );
+        }
+        const startDate = parseDate(body.startDate, 'startDate');
+        const endDate = parseDate(body.endDate, 'endDate');
+        if (!startDate || !endDate) {
+          return NextResponse.json({ success: false, error: 'Invalid startDate or endDate' }, { status: 400 });
+        }
+        if (startDate.getTime() > endDate.getTime()) {
+          return NextResponse.json({ success: false, error: 'startDate must be before endDate' }, { status: 400 });
+        }
         await aggregateData(aggPeriod as any, startDate, endDate);
         return NextResponse.json({
           success: true,
           message: `Aggregated ${aggPeriod} data from ${startDate.toISOString()} to ${endDate.toISOString()}`,
         });
+      }
 
       case 'run-scheduled-tasks':
         // Generate daily report for yesterday

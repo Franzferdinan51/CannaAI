@@ -10,6 +10,7 @@ describe('sensitive API mutation classification', () => {
     '/api/automation/engine',
     '/api/import/execute',
     '/api/migration/import',
+    '/api/scheduled-tasks',
   ])('requires auth for mutating %s requests', (pathname) => {
     expect(isSensitiveMutation(pathname, 'POST')).toBe(true);
   });

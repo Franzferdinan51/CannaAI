@@ -51,6 +51,7 @@ local-*
 .z-ai-config
 dev.log
 test
+!**/api/webhooks/*/test/
 prompt
 
 server.log

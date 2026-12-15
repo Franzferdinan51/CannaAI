@@ -11,7 +11,10 @@ export function isSensitiveMutation(pathname: string, method: string): boolean {
     pathname === '/api/db/health' ||
     pathname === '/api/automation/engine' ||
     pathname === '/api/import/execute' ||
-    pathname === '/api/migration/import'
+    pathname === '/api/migration/import' ||
+    // scheduled-tasks can run data cleanup/aggregation — hard-gate it like
+    // the other destructive maintenance endpoints.
+    pathname === '/api/scheduled-tasks'
   );
 }
 

@@ -20,9 +20,38 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { file, analyze = true } = body;
 
-    if (!file) {
+    if (!file || typeof file !== 'string') {
       return NextResponse.json(
         { error: 'PDF file is required' },
+        { status: 400 }
+      );
+    }
+
+    // Bound the decoded document before allocating: /api/pdf is reachable with
+    // an API token and an arbitrarily large base64 payload would otherwise be
+    // decoded into memory as-is.
+    const MAX_PDF_BYTES = 20 * 1024 * 1024;
+    const base64Payload = file.split(',')[1] || file;
+    if (base64Payload.length > Math.ceil(MAX_PDF_BYTES / 3) * 4 + 4) {
+      return NextResponse.json(
+        { success: false, error: 'PDF file is larger than the 20 MB limit' },
+        { status: 413 }
+      );
+    }
+    const bytes = Uint8Array.from(Buffer.from(base64Payload, 'base64'));
+    if (bytes.length === 0) {
+      return NextResponse.json({ success: false, error: 'PDF file is empty' }, { status: 400 });
+    }
+    if (bytes.length > MAX_PDF_BYTES) {
+      return NextResponse.json(
+        { success: false, error: 'PDF file is larger than the 20 MB limit' },
+        { status: 413 }
+      );
+    }
+    const magic = Buffer.from(bytes.subarray(0, 5)).toString('latin1');
+    if (!magic.startsWith('%PDF-')) {
+      return NextResponse.json(
+        { success: false, error: 'Uploaded data is not a PDF document' },
         { status: 400 }
       );
     }
@@ -30,8 +59,6 @@ export async function POST(req: NextRequest) {
     log.debug('pdf.started');
 
     // Convert base64 to Blob
-    const base64Payload = file.split(',')[1] || file;
-    const bytes = Uint8Array.from(Buffer.from(base64Payload, 'base64'));
     const blob = new Blob([bytes], { type: 'application/pdf' });
 
     // Process PDF

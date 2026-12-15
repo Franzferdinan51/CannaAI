@@ -217,15 +217,23 @@ export async function sendWebhookTest(webhookId: string): Promise<{
 
   try {
     const startTime = Date.now();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Webhook-Event': 'test',
+      'X-Webhook-ID': webhook.id,
+      'User-Agent': 'CultivAI-Pro-Webhook/1.0'
+    };
+    // Sign the test delivery the same way live deliveries are signed so a
+    // receiver verifying X-Webhook-Signature accepts the test too.
+    if (webhook.secret) {
+      headers['X-Webhook-Signature'] = generateSignature(payload, webhook.secret);
+    }
+    const timeoutMs = Number.isFinite(webhook.timeout) && webhook.timeout > 0 ? webhook.timeout : 5000;
     const response = await fetch(webhook.url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Event': 'test',
-        'X-Webhook-ID': webhook.id,
-        'User-Agent': 'CultivAI-Pro-Webhook/1.0'
-      },
-      body: payload
+      headers,
+      body: payload,
+      signal: createTimeoutSignal(timeoutMs)
     });
 
     const responseTime = Date.now() - startTime;
