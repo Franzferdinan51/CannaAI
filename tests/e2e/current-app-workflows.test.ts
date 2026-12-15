@@ -368,4 +368,105 @@ test.describe('Current CannaAI workflows', () => {
       .toBe('emerald');
     await expect(page.getByTestId('sidebar-quick-actions')).toBeVisible();
   });
+
+  test('clears alerts from the sidebar tile', async ({ page }) => {
+    let open = 2;
+    const deletes: string[] = [];
+
+    await page.route('**/api/alerts**', async (route) => {
+      if (route.request().method() === 'DELETE') {
+        deletes.push(route.request().url());
+        open = 0;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, deleted: 2 }) });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: open > 0 ? [{ id: 'a1', acknowledged: false }, { id: 'a2', acknowledged: false }] : [],
+          count: open,
+          unacknowledgedCount: open,
+        }),
+      });
+    });
+    await page.route('**/api/grow/today', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(growTodayResponse) });
+    });
+    await page.route('**/api/health', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, status: 'healthy' }) });
+    });
+
+    page.on('dialog', (dialog) => void dialog.accept());
+    await page.goto('/');
+    await expect(page.getByTestId('sidebar-alert-count')).toHaveText('2 open alerts');
+
+    await page.getByRole('button', { name: 'Clear all alerts' }).click();
+    await expect(page.getByTestId('sidebar-alert-count')).toHaveText('No open alerts');
+    expect(deletes).toHaveLength(1);
+  });
+
+  test('clears alerts from the dashboard alerts card', async ({ page }) => {
+    let open = 2;
+    const deletes: number[] = [];
+    const alerts = [
+      { id: 'a1', type: 'temperature', severity: 'high', message: 'Tent temperature high', createdAt: '2026-12-05T11:00:00.000Z' },
+      { id: 'a2', type: 'humidity', severity: 'warning', message: 'Humidity above target', createdAt: '2026-12-05T10:00:00.000Z' },
+    ];
+
+    await page.route('**/api/grow/today', async (route) => {
+      const body = { ...growTodayResponse, data: { ...growTodayResponse.data, alerts: open > 0 ? alerts : [] } };
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    });
+    await page.route('**/api/health', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, status: 'healthy' }) });
+    });
+    await page.route('**/api/alerts**', async (route) => {
+      if (route.request().method() === 'DELETE') {
+        deletes.push(1);
+        open = 0;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, deleted: 2 }) });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: open > 0 ? alerts : [], count: open, unacknowledgedCount: open }),
+      });
+    });
+
+    page.on('dialog', (dialog) => void dialog.accept());
+    await page.goto('/');
+    await expect(page.getByText('Tent temperature high')).toBeVisible();
+    await expect(page.getByTestId('sidebar-alert-count')).toHaveText('2 open alerts');
+    await expect(page.getByRole('main').getByText('2 open alerts')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Clear alerts' }).click();
+    await expect(page.getByText('Cleared 2 alerts.')).toBeVisible();
+    await expect(page.getByText('All quiet in the Test Tent.')).toBeVisible();
+    expect(deletes).toHaveLength(1);
+  });
+
+  test('filters navigation and collapses sidebar groups', async ({ page }) => {
+    await page.route('**/api/grow/today', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(growTodayResponse) });
+    });
+    await page.route('**/api/health', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, status: 'healthy' }) });
+    });
+
+    await page.goto('/');
+    const filter = page.getByLabel('Filter navigation');
+    await filter.fill('cloning');
+    await expect(page.locator('nav').getByRole('button', { name: 'Cloning', exact: true })).toBeVisible();
+    await expect(page.locator('nav').getByRole('button', { name: 'Plant Analysis', exact: true })).toHaveCount(0);
+
+    await filter.fill('');
+    const growToggle = page.getByRole('button', { name: 'Toggle Grow room section' });
+    await expect(growToggle).toHaveAttribute('aria-expanded', 'true');
+    await growToggle.click();
+    await expect(growToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('nav').getByRole('button', { name: /Dashboard/ })).toHaveCount(0);
+  });
 });

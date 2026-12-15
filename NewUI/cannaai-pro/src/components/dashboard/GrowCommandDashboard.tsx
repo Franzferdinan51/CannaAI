@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Sprout,
   Thermometer,
+  Trash2,
   Wind,
 } from 'lucide-react';
 import {
@@ -147,6 +148,8 @@ const GrowCommandDashboard: React.FC = () => {
   const [journalMessage, setJournalMessage] = useState<string | null>(null);
   const [taskTitle, setTaskTitle] = useState('');
   const [taskBusy, setTaskBusy] = useState(false);
+  const [alertsBusy, setAlertsBusy] = useState(false);
+  const [alertMessage, setAlertMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -225,6 +228,22 @@ const GrowCommandDashboard: React.FC = () => {
   const completeTask = async (taskId: string) => {
     await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}/complete`, { method: 'POST', body: JSON.stringify({}) });
     await load();
+  };
+
+  const clearAllAlerts = async () => {
+    if (!window.confirm('Clear all alerts? This cannot be undone.')) return;
+    setAlertsBusy(true);
+    setAlertMessage(null);
+    try {
+      const result = await fetchJson('/api/alerts', { method: 'DELETE' });
+      const deleted = typeof result?.deleted === 'number' ? result.deleted : 0;
+      setAlertMessage(`Cleared ${deleted} alert${deleted === 1 ? '' : 's'}.`);
+      await load();
+    } catch (err) {
+      setAlertMessage(err instanceof Error ? err.message : 'Could not clear alerts.');
+    } finally {
+      setAlertsBusy(false);
+    }
   };
 
   if (loading && !data) {
@@ -520,12 +539,32 @@ const GrowCommandDashboard: React.FC = () => {
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-[17px]">
-                <AlertTriangle className="h-5 w-5 text-amber-300" /> Alerts
-              </CardTitle>
-              <CardDescription>Unacknowledged alerts from the grow</CardDescription>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-[17px]">
+                    <AlertTriangle className="h-5 w-5 text-amber-300" /> Alerts
+                  </CardTitle>
+                  <CardDescription>Unacknowledged alerts from the grow</CardDescription>
+                </div>
+                {data.alerts.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={alertsBusy}
+                    onClick={() => void clearAllAlerts()}
+                    className="h-8 shrink-0 rounded-xl border-amber-400/30 text-amber-200 hover:bg-amber-400/10"
+                  >
+                    <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                    {alertsBusy ? 'Clearing…' : 'Clear alerts'}
+                  </Button>
+                )}
+              </div>
             </CardHeader>
             <CardContent>
+              {alertMessage && (
+                <p className="mb-2 text-xs text-white/50" role="status">{alertMessage}</p>
+              )}
               {data.alerts.length === 0 ? (
                 <p className="py-2 text-sm text-white/35">All quiet in the {roomName}.</p>
               ) : (

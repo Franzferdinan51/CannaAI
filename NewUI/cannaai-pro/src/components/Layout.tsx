@@ -1,13 +1,13 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Menu, X, Wifi, WifiOff, LayoutDashboard, ScanLine, Sprout,
   Activity, FileText, MessageSquare, Settings, Zap, ChevronRight,
-  BrainCircuit, Plus, Leaf, Scale, Calculator, Package, Truck, Webcam, Dna, Layers, Images, Database, CalendarClock, Sparkles, Wallet, Scissors, Settings2
+  BrainCircuit, Plus, Leaf, Scale, Calculator, Package, Truck, Webcam, Dna, Layers, Images, Database, CalendarClock, Sparkles, Wallet, Scissors, Settings2, Search
 } from "lucide-react";
 import { useSettingsStore } from './settings/store';
-import { SidebarClock, SidebarOptions, useSidebarPrefs } from './SidebarOptions';
+import { SidebarAlertsTile, SidebarClock, SidebarOptions, useSidebarPrefs } from './SidebarOptions';
 
 const navGroups = [
   {
@@ -84,7 +84,29 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const displaySettings = useSettingsStore(state => state.settings?.display);
   const [isOptionsOpen, setIsOptionsOpen] = useState(false);
+  const [navQuery, setNavQuery] = useState('');
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const { prefs, update: updatePrefs, reset: resetPrefs } = useSidebarPrefs();
+
+  const toggleGroup = (label: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      return next;
+    });
+  };
+
+  const navResults = useMemo(() => {
+    const query = navQuery.trim().toLowerCase();
+    if (!query) return navGroups;
+    return navGroups
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((item) => item.label.toLowerCase().includes(query)),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [navQuery]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -159,10 +181,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         initial={false}
         animate={{ x: isDesktop || isSidebarOpen ? 0 : -300 }}
         transition={{ type: "spring", damping: 28, stiffness: 220 }}
-        className="fixed lg:sticky top-0 inset-y-0 left-0 z-50 w-[288px] h-screen flex flex-col glass-deep lg:rounded-r-3xl lg:my-3 lg:ml-3 lg:h-[calc(100vh-1.5rem)]"
+        className="fixed lg:sticky top-0 inset-y-0 left-0 z-50 w-[288px] h-screen flex flex-col glass-deep sidebar-shell lg:rounded-r-3xl lg:my-3 lg:ml-3 lg:h-[calc(100vh-1.5rem)]"
       >
         {/* Logo */}
-        <div className="flex items-center justify-between px-5 pt-6 pb-5">
+        <div className="relative flex items-center justify-between px-5 pt-6 pb-4">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-[hsl(var(--primary)/0.35)] to-transparent" />
           <Logo />
           <button
             type="button"
@@ -175,61 +198,102 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 overflow-y-auto px-3 pb-4 space-y-6 scrollbar-hide">
-          {navGroups.map((group) => (
-            <div key={group.label}>
-              <p className={`px-3 ${prefs.compactNav ? 'pb-1' : 'pb-2'} text-[10px] font-bold uppercase tracking-[0.24em] text-emerald-200/35`}>
-                {group.label}
-              </p>
-              <div className="space-y-1">
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = isActive(item.path);
-                  return (
-                    <button
-                      key={item.path}
-                      type="button"
-                      aria-current={active ? 'page' : undefined}
-                      onClick={() => navigate(item.path)}
-                      className={`group relative w-full flex items-center ${
-                        prefs.compactNav ? 'gap-2.5 px-3 py-1.5 rounded-lg text-[13px]' : 'gap-3 px-3.5 py-2.5 rounded-xl text-[14px]'
-                      } transition-all duration-300 ${
-                        active
-                          ? 'text-white font-semibold'
-                          : 'text-white/50 hover:text-white hover:bg-white/[0.05] font-medium'
-                      }`}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="nav-active-pill"
-                          className="absolute inset-0 rounded-xl bg-gradient-to-r from-[hsl(var(--primary)/0.16)] to-[hsl(var(--accent)/0.07)] border border-[hsl(var(--primary)/0.25)] shadow-[0_0_24px_-8px_hsl(var(--primary)/0.6)]"
-                          transition={{ type: "spring", damping: 30, stiffness: 350 }}
-                        />
-                      )}
-                      <span className={`relative z-10 grid place-items-center ${prefs.compactNav ? 'w-7 h-7' : 'w-8 h-8'} rounded-lg transition-all duration-300 ${
-                        active
-                          ? 'bg-[hsl(var(--primary)/0.2)] text-[hsl(var(--primary))] shadow-[0_0_16px_-4px_hsl(var(--primary)/0.7)]'
-                          : 'bg-white/[0.04] text-white/45 group-hover:text-white/80 group-hover:bg-white/[0.07]'
-                      }`}>
-                        <Icon className={prefs.compactNav ? 'w-4 h-4' : 'w-[18px] h-[18px]'} strokeWidth={active ? 2.4 : 2} />
-                      </span>
-                      <span className="relative z-10">{item.label}</span>
-                      {item.highlight && !active && prefs.showBadges && (
-                        <span className="relative z-10 ml-auto pill pill-live !py-0.5 !px-2 !text-[9px]">
-                          <span className="dot-pulse !w-1.5 !h-1.5" /> AI
-                        </span>
-                      )}
-                      {active && <ChevronRight className="relative z-10 w-4 h-4 ml-auto text-[hsl(var(--primary)/0.7)]" />}
-                    </button>
-                  );
-                })}
+        <nav className="flex-1 overflow-y-auto px-3 pb-4 space-y-4 scrollbar-hide">
+          <div className="relative px-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/30" />
+            <input
+              type="search"
+              value={navQuery}
+              onChange={(event) => setNavQuery(event.target.value)}
+              placeholder="Filter tools & pages…"
+              aria-label="Filter navigation"
+              className="h-9 w-full rounded-xl border border-white/[0.07] bg-white/[0.04] pl-9 pr-3 text-[12.5px] text-white/85 placeholder:text-white/30 focus:border-[hsl(var(--primary)/0.45)] focus:outline-none"
+            />
+          </div>
+
+          {navResults.length === 0 && (
+            <p className="px-3 py-6 text-center text-[12px] text-white/35">No tools match “{navQuery}”.</p>
+          )}
+
+          {navResults.map((group) => {
+            const collapsed = !navQuery.trim() && collapsedGroups.has(group.label);
+            return (
+              <div key={group.label} className="nav-group rounded-2xl border border-white/[0.035] bg-white/[0.015] px-1.5 pb-1.5 pt-2">
+                <button
+                  type="button"
+                  aria-expanded={!collapsed}
+                  aria-label={`Toggle ${group.label} section`}
+                  onClick={() => toggleGroup(group.label)}
+                  className={`flex w-full items-center justify-between px-2.5 ${prefs.compactNav ? 'pb-1' : 'pb-1.5'} text-left`}
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-[0.24em] text-emerald-200/40">
+                    {group.label}
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-white/[0.04] px-1.5 py-0.5 text-[9px] font-semibold text-white/30">
+                      {group.items.length}
+                    </span>
+                    <ChevronRight
+                      className={`h-3 w-3 text-white/25 transition-transform ${collapsed ? '' : 'rotate-90'}`}
+                    />
+                  </span>
+                </button>
+                {!collapsed && (
+                  <div className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = isActive(item.path);
+                      return (
+                        <button
+                          key={item.path}
+                          type="button"
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => navigate(item.path)}
+                          className={`group relative w-full flex items-center ${
+                            prefs.compactNav ? 'gap-2.5 px-3 py-1.5 rounded-lg text-[13px]' : 'gap-3 px-3 py-2.5 rounded-xl text-[14px]'
+                          } transition-all duration-300 ${
+                            active
+                              ? 'text-white font-semibold'
+                              : 'text-white/50 hover:text-white hover:bg-white/[0.06] hover:translate-x-[2px] font-medium'
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="nav-active-pill"
+                              className="absolute inset-0 rounded-xl bg-gradient-to-r from-[hsl(var(--primary)/0.18)] to-[hsl(var(--accent)/0.06)] border border-[hsl(var(--primary)/0.28)] shadow-[0_0_24px_-8px_hsl(var(--primary)/0.65)]"
+                              transition={{ type: "spring", damping: 30, stiffness: 350 }}
+                            />
+                          )}
+                          {active && (
+                            <span className="absolute left-0 top-1/2 z-10 h-5 w-[2.5px] -translate-y-1/2 rounded-full bg-[hsl(var(--primary))] shadow-[0_0_10px_hsl(var(--primary)/0.9)]" />
+                          )}
+                          <span className={`relative z-10 grid place-items-center ${prefs.compactNav ? 'w-7 h-7' : 'w-8 h-8'} rounded-lg transition-all duration-300 ${
+                            active
+                              ? 'bg-[hsl(var(--primary)/0.2)] text-[hsl(var(--primary))] shadow-[0_0_16px_-4px_hsl(var(--primary)/0.7)]'
+                              : 'bg-white/[0.04] text-white/45 group-hover:text-white/85 group-hover:bg-white/[0.08]'
+                          }`}>
+                            <Icon className={prefs.compactNav ? 'w-4 h-4' : 'w-[18px] h-[18px]'} strokeWidth={active ? 2.4 : 2} />
+                          </span>
+                          <span className="relative z-10">{item.label}</span>
+                          {item.highlight && !active && prefs.showBadges && (
+                            <span className="relative z-10 ml-auto pill pill-live !py-0.5 !px-2 !text-[9px]">
+                              <span className="dot-pulse !w-1.5 !h-1.5" /> AI
+                            </span>
+                          )}
+                          {active && <ChevronRight className="relative z-10 w-4 h-4 ml-auto text-[hsl(var(--primary)/0.7)]" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </nav>
 
         {/* Status footer */}
         <div className="shrink-0 space-y-2.5 p-4 pt-3">
+          {prefs.showAlerts && <SidebarAlertsTile />}
           {prefs.showClock && <SidebarClock />}
 
           {prefs.showQuickActions && (
@@ -239,10 +303,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               </p>
               <div className="grid grid-cols-4 gap-1.5">
                 {[
-                  { label: 'New analysis', path: '/scanner', icon: ScanLine },
-                  { label: 'Log cost', path: '/tools/costs', icon: Wallet },
+                  { label: 'Analyze', path: '/scanner', icon: ScanLine },
+                  { label: 'Costs', path: '/tools/costs', icon: Wallet },
                   { label: 'Cloning', path: '/cloning', icon: Scissors },
-                  { label: 'AI chat', path: '/chat', icon: MessageSquare },
+                  { label: 'Chat', path: '/chat', icon: MessageSquare },
                 ].map((action) => {
                   const ActionIcon = action.icon;
                   return (
@@ -252,9 +316,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                       aria-label={action.label}
                       title={action.label}
                       onClick={() => navigate(action.path)}
-                      className="grid place-items-center rounded-xl bg-white/[0.04] py-2 text-white/50 transition-colors hover:bg-[hsl(var(--primary)/0.14)] hover:text-[hsl(var(--primary))]"
+                      className="flex flex-col items-center gap-1 rounded-xl bg-white/[0.04] px-1 py-2 text-[9.5px] font-medium text-white/50 transition-colors hover:bg-[hsl(var(--primary)/0.14)] hover:text-[hsl(var(--primary))]"
                     >
                       <ActionIcon className="h-4 w-4" />
+                      {action.label}
                     </button>
                   );
                 })}

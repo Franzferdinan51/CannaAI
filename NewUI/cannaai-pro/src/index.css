@@ -164,8 +164,7 @@
 .glass-deep {
   background: linear-gradient(160deg, rgba(16, 24, 20, 0.92), rgba(8, 12, 10, 0.94));
   border: 1px solid rgba(255, 255, 255, 0.07);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);  -webkit-backdrop-filter: blur(14px);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
     0 24px 60px -24px rgba(0, 0, 0, 0.8);
@@ -338,6 +337,36 @@
 :root[data-cannaai-animations='false'] * {
   animation-duration: 0.01ms !important;
   transition-duration: 0.01ms !important;
+}
+
+/* Sidebar shell polish */
+.sidebar-shell {
+  position: relative;
+  background: linear-gradient(168deg, rgba(16, 27, 21, 0.97), rgba(7, 11, 9, 0.98) 55%, rgba(11, 18, 14, 0.98));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 24px 70px -28px rgba(0, 0, 0, 0.85);
+}
+.sidebar-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(380px 220px at 50% -8%, hsl(var(--primary) / 0.18), transparent 68%),
+    linear-gradient(180deg, transparent 62%, hsl(var(--primary) / 0.05));
+}
+.sidebar-shell > * {
+  position: relative;
+  z-index: 1;
+}
+.nav-group {
+  backdrop-filter: blur(6px);
+  transition: border-color 0.25s ease, background-color 0.25s ease;
+}
+.nav-group:hover {
+  border-color: rgba(255, 255, 255, 0.07);
+  background-color: rgba(255, 255, 255, 0.025);
 }
 
 /* Legacy helper kept for older classnames */

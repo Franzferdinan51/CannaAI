@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { Palette, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Bell, BellRing, Palette, RotateCcw, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { apiClient } from '@/lib/api';
 export type SidebarAccent = 'emerald' | 'lime' | 'cyan' | 'amber' | 'violet';
 
 export interface SidebarPrefs {
@@ -9,6 +10,7 @@ export interface SidebarPrefs {
   showFooterDetails: boolean;
   showClock: boolean;
   showQuickActions: boolean;
+  showAlerts: boolean;
 }
 
 export const DEFAULT_SIDEBAR_PREFS: SidebarPrefs = {
@@ -18,6 +20,7 @@ export const DEFAULT_SIDEBAR_PREFS: SidebarPrefs = {
   showFooterDetails: true,
   showClock: true,
   showQuickActions: true,
+  showAlerts: true,
 };
 
 const STORAGE_KEY = 'cannaai-sidebar-prefs';
@@ -168,6 +171,12 @@ export function SidebarOptions({ prefs, onUpdate, onReset, onClose }: SidebarOpt
           onChange={(value) => onUpdate('compactNav', value)}
         />
         <ToggleRow
+          label="Alerts panel"
+          description="Open alert count with a clear-all button"
+          checked={prefs.showAlerts}
+          onChange={(value) => onUpdate('showAlerts', value)}
+        />
+        <ToggleRow
           label="Quick actions"
           description="Shortcut buttons above the status card"
           checked={prefs.showQuickActions}
@@ -204,7 +213,8 @@ export function SidebarOptions({ prefs, onUpdate, onReset, onClose }: SidebarOpt
   );
 }
 
-export function SidebarClock() {  const [now, setNow] = useState(() => new Date());
+export function SidebarClock() {
+  const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
@@ -224,3 +234,107 @@ export function SidebarClock() {  const [now, setNow] = useState(() => new Date(
     </div>
   );
 }
+
+interface AlertsPayload {
+  success?: boolean;
+  data?: Array<{ id: string; acknowledged?: boolean }>;
+  count?: number;
+  unacknowledgedCount?: number;
+}
+
+export function SidebarAlertsTile() {
+  const [openCount, setOpenCount] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await apiClient.get<AlertsPayload>('/alerts');
+      const list = Array.isArray(res?.data) ? res.data : [];
+      const count = typeof res?.unacknowledgedCount === 'number'
+        ? res.unacknowledgedCount
+        : list.filter((alert) => !alert.acknowledged).length;
+      setOpenCount(count);
+    } catch {
+      // Leave the last known count in place when the API is unreachable.
+      setOpenCount((prev) => (prev === null ? 0 : prev));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), 60_000);
+    const onFocus = () => void load();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [load]);
+
+  const clearAlerts = async () => {
+    if (!window.confirm('Clear all alerts? This cannot be undone.')) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await apiClient.delete('/alerts');
+      setOpenCount(0);
+      setMessage('Alerts cleared');
+      window.setTimeout(() => setMessage(null), 2500);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not clear alerts');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const hasAlerts = (openCount ?? 0) > 0;
+
+  return (
+    <div
+      className={`glass relative overflow-hidden rounded-2xl px-3.5 py-2.5 transition-colors ${
+        hasAlerts ? 'border-amber-400/25' : ''
+      }`}
+      data-testid="sidebar-alerts"
+    >
+      {hasAlerts && (
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-amber-400/[0.08] to-transparent" />
+      )}
+      <div className="relative flex items-center gap-2.5">
+        <span
+          className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl ${
+            hasAlerts ? 'bg-amber-400/15 text-amber-300' : 'bg-white/[0.05] text-white/40'
+          }`}
+        >
+          {hasAlerts ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-[12px] font-semibold text-white/85" data-testid="sidebar-alert-count">
+            {openCount === null
+              ? 'Checking alerts…'
+              : hasAlerts
+                ? `${openCount} open alert${openCount === 1 ? '' : 's'}`
+                : 'No open alerts'}
+          </p>
+          <p className="text-[10.5px] text-white/40 truncate">
+            {message || error || (hasAlerts ? 'Review or clear in one click' : 'All quiet in the grow')}
+          </p>
+        </div>
+        {hasAlerts && (
+          <button
+            type="button"
+            onClick={() => void clearAlerts()}
+            disabled={busy}
+            aria-label="Clear all alerts"
+            className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[10.5px] font-semibold text-amber-200 transition-colors hover:bg-amber-400/20 disabled:opacity-60"
+          >
+            <Trash2 className="h-3 w-3" /> {busy ? 'Clearing' : 'Clear'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
