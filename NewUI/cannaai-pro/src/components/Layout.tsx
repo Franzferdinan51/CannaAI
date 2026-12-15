@@ -391,7 +391,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </header>
 
         {/* Desktop header */}
-        <header className="hidden lg:flex h-[88px] items-center justify-between px-8 sticky top-0 z-20">
+        <header className="hidden lg:flex h-[88px] items-center justify-between px-8 sticky top-0 z-20 bg-[hsl(var(--background)/0.86)] backdrop-blur-xl border-b border-white/[0.05]">
           <div className="rise-in">
             <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-emerald-300/50">
               CannaAI workspace
