@@ -4,9 +4,10 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Menu, X, Wifi, WifiOff, LayoutDashboard, ScanLine, Sprout,
   Activity, FileText, MessageSquare, Settings, Zap, ChevronRight,
-  BrainCircuit, Plus, Leaf, Scale, Calculator, Package, Truck, Webcam, Dna, Layers, Images, Database, CalendarClock, Sparkles, Wallet, Scissors
+  BrainCircuit, Plus, Leaf, Scale, Calculator, Package, Truck, Webcam, Dna, Layers, Images, Database, CalendarClock, Sparkles, Wallet, Scissors, Settings2
 } from "lucide-react";
 import { useSettingsStore } from './settings/store';
+import { SidebarClock, SidebarOptions, useSidebarPrefs } from './SidebarOptions';
 
 const navGroups = [
   {
@@ -82,6 +83,18 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const displaySettings = useSettingsStore(state => state.settings?.display);
+  const [isOptionsOpen, setIsOptionsOpen] = useState(false);
+  const { prefs, update: updatePrefs, reset: resetPrefs } = useSidebarPrefs();
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.cannaaiAccent = prefs.accent;
+    root.dataset.cannaaiNavdensity = prefs.compactNav ? 'compact' : 'comfortable';
+    return () => {
+      delete root.dataset.cannaaiAccent;
+      delete root.dataset.cannaaiNavdensity;
+    };
+  }, [prefs.accent, prefs.compactNav]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -165,7 +178,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <nav className="flex-1 overflow-y-auto px-3 pb-4 space-y-6 scrollbar-hide">
           {navGroups.map((group) => (
             <div key={group.label}>
-              <p className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[0.24em] text-emerald-200/35">
+              <p className={`px-3 ${prefs.compactNav ? 'pb-1' : 'pb-2'} text-[10px] font-bold uppercase tracking-[0.24em] text-emerald-200/35`}>
                 {group.label}
               </p>
               <div className="space-y-1">
@@ -178,7 +191,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                       type="button"
                       aria-current={active ? 'page' : undefined}
                       onClick={() => navigate(item.path)}
-                      className={`group relative w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[14px] transition-all duration-300 ${
+                      className={`group relative w-full flex items-center ${
+                        prefs.compactNav ? 'gap-2.5 px-3 py-1.5 rounded-lg text-[13px]' : 'gap-3 px-3.5 py-2.5 rounded-xl text-[14px]'
+                      } transition-all duration-300 ${
                         active
                           ? 'text-white font-semibold'
                           : 'text-white/50 hover:text-white hover:bg-white/[0.05] font-medium'
@@ -187,24 +202,24 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                       {active && (
                         <motion.span
                           layoutId="nav-active-pill"
-                          className="absolute inset-0 rounded-xl bg-gradient-to-r from-emerald-400/[0.16] to-lime-400/[0.07] border border-emerald-400/25 shadow-[0_0_24px_-8px_rgba(52,211,153,0.6)]"
+                          className="absolute inset-0 rounded-xl bg-gradient-to-r from-[hsl(var(--primary)/0.16)] to-[hsl(var(--accent)/0.07)] border border-[hsl(var(--primary)/0.25)] shadow-[0_0_24px_-8px_hsl(var(--primary)/0.6)]"
                           transition={{ type: "spring", damping: 30, stiffness: 350 }}
                         />
                       )}
-                      <span className={`relative z-10 grid place-items-center w-8 h-8 rounded-lg transition-all duration-300 ${
+                      <span className={`relative z-10 grid place-items-center ${prefs.compactNav ? 'w-7 h-7' : 'w-8 h-8'} rounded-lg transition-all duration-300 ${
                         active
-                          ? 'bg-emerald-400/20 text-emerald-300 shadow-[0_0_16px_-4px_rgba(52,211,153,0.7)]'
+                          ? 'bg-[hsl(var(--primary)/0.2)] text-[hsl(var(--primary))] shadow-[0_0_16px_-4px_hsl(var(--primary)/0.7)]'
                           : 'bg-white/[0.04] text-white/45 group-hover:text-white/80 group-hover:bg-white/[0.07]'
                       }`}>
-                        <Icon className="w-[18px] h-[18px]" strokeWidth={active ? 2.4 : 2} />
+                        <Icon className={prefs.compactNav ? 'w-4 h-4' : 'w-[18px] h-[18px]'} strokeWidth={active ? 2.4 : 2} />
                       </span>
                       <span className="relative z-10">{item.label}</span>
-                      {item.highlight && !active && (
+                      {item.highlight && !active && prefs.showBadges && (
                         <span className="relative z-10 ml-auto pill pill-live !py-0.5 !px-2 !text-[9px]">
                           <span className="dot-pulse !w-1.5 !h-1.5" /> AI
                         </span>
                       )}
-                      {active && <ChevronRight className="relative z-10 w-4 h-4 ml-auto text-emerald-300/70" />}
+                      {active && <ChevronRight className="relative z-10 w-4 h-4 ml-auto text-[hsl(var(--primary)/0.7)]" />}
                     </button>
                   );
                 })}
@@ -214,7 +229,63 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </nav>
 
         {/* Status footer */}
-        <div className="p-4">
+        <div className="shrink-0 space-y-2.5 p-4 pt-3">
+          {prefs.showClock && <SidebarClock />}
+
+          {prefs.showQuickActions && (
+            <div className="glass rounded-2xl p-2" data-testid="sidebar-quick-actions">
+              <p className="px-1.5 pb-1.5 text-[9.5px] font-bold uppercase tracking-[0.2em] text-emerald-200/40">
+                Quick actions
+              </p>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { label: 'New analysis', path: '/scanner', icon: ScanLine },
+                  { label: 'Log cost', path: '/tools/costs', icon: Wallet },
+                  { label: 'Cloning', path: '/cloning', icon: Scissors },
+                  { label: 'AI chat', path: '/chat', icon: MessageSquare },
+                ].map((action) => {
+                  const ActionIcon = action.icon;
+                  return (
+                    <button
+                      key={action.path}
+                      type="button"
+                      aria-label={action.label}
+                      title={action.label}
+                      onClick={() => navigate(action.path)}
+                      className="grid place-items-center rounded-xl bg-white/[0.04] py-2 text-white/50 transition-colors hover:bg-[hsl(var(--primary)/0.14)] hover:text-[hsl(var(--primary))]"
+                    >
+                      <ActionIcon className="h-4 w-4" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            aria-expanded={isOptionsOpen}
+            aria-controls="sidebar-options-panel"
+            onClick={() => setIsOptionsOpen((open) => !open)}
+            className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-white/45 transition-colors hover:bg-white/[0.05] hover:text-white"
+          >
+            <span className="flex items-center gap-2">
+              <Settings2 className="h-3.5 w-3.5" /> Customize sidebar
+            </span>
+            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isOptionsOpen ? 'rotate-90' : ''}`} />
+          </button>
+
+          {isOptionsOpen && (
+            <div id="sidebar-options-panel">
+              <SidebarOptions
+                prefs={prefs}
+                onUpdate={updatePrefs}
+                onReset={resetPrefs}
+                onClose={() => setIsOptionsOpen(false)}
+              />
+            </div>
+          )}
+
           <div className={`glass rounded-2xl p-3.5 ${isOnline ? '' : 'opacity-80'}`}>
             <div className="flex items-center gap-2.5">
               {isOnline ? (
@@ -226,9 +297,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 <p className={`text-[13px] font-semibold ${isOnline ? 'text-emerald-200' : 'text-red-200'}`}>
                   {isOnline ? 'All systems live' : 'Offline mode'}
                 </p>
-                <p className="text-[11px] text-white/40 truncate">
-                  {isOnline ? 'Local AI · sensors · automations' : 'Changes will sync when back online'}
-                </p>
+                {prefs.showFooterDetails && (
+                  <p className="text-[11px] text-white/40 truncate">
+                    {isOnline ? 'Local AI · sensors · automations' : 'Changes will sync when back online'}
+                  </p>
+                )}
               </div>
               <Leaf className="w-4 h-4 text-emerald-400/40" />
             </div>

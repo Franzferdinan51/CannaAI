@@ -327,4 +327,45 @@ test.describe('Current CannaAI workflows', () => {
     await expect.poll(() => updates.length).toBe(1);
     expect(updates).toEqual([expect.objectContaining({ id: 'batch-1', rootedCount: 8 })]);
   });
+
+  test('customizes the sidebar accent and density from the options panel', async ({ page }) => {
+    await page.route('**/api/grow/today', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(growTodayResponse) });
+    });
+    await page.route('**/api/health', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, status: 'healthy' }) });
+    });
+
+    await page.goto('/');
+    await expect(page.getByTestId('sidebar-clock')).toBeVisible();
+    await expect(page.getByTestId('sidebar-quick-actions')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Customize sidebar' }).click();
+    await expect(page.getByTestId('sidebar-options')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Accent Cyan' }).click();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.cannaaiAccent))
+      .toBe('cyan');
+
+    const compactSwitch = page.getByRole('switch', { name: 'Compact navigation' });
+    await expect(compactSwitch).toHaveAttribute('aria-checked', 'false');
+    await compactSwitch.click();
+    await expect(compactSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.cannaaiNavdensity))
+      .toBe('compact');
+
+    const stored = await page.evaluate(() => JSON.parse(window.localStorage.getItem('cannaai-sidebar-prefs') || '{}'));
+    expect(stored).toEqual(expect.objectContaining({ accent: 'cyan', compactNav: true }));
+
+    await page.getByRole('switch', { name: 'Quick actions' }).click();
+    await expect(page.getByTestId('sidebar-quick-actions')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Reset to defaults' }).click();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.cannaaiAccent))
+      .toBe('emerald');
+    await expect(page.getByTestId('sidebar-quick-actions')).toBeVisible();
+  });
 });

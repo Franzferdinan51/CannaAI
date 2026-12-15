@@ -44,6 +44,33 @@
     border-color: hsl(var(--border));
   }
 
+  /* Sidebar accent presets (Layout sets data-cannaai-accent on <html>). */
+  :root[data-cannaai-accent='emerald'] {
+    --primary: 160 84% 55%;
+    --ring: 160 84% 55%;
+    --accent: 84 81% 60%;
+  }
+  :root[data-cannaai-accent='lime'] {
+    --primary: 84 81% 60%;
+    --ring: 84 81% 60%;
+    --accent: 160 84% 55%;
+  }
+  :root[data-cannaai-accent='cyan'] {
+    --primary: 187 85% 55%;
+    --ring: 187 85% 55%;
+    --accent: 187 85% 60%;
+  }
+  :root[data-cannaai-accent='amber'] {
+    --primary: 38 92% 55%;
+    --ring: 38 92% 55%;
+    --accent: 38 92% 60%;
+  }
+  :root[data-cannaai-accent='violet'] {
+    --primary: 265 85% 68%;
+    --ring: 265 85% 68%;
+    --accent: 265 85% 68%;
+  }
+
   html {
     scroll-behavior: smooth;
   }
