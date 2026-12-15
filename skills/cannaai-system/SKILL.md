@@ -33,6 +33,11 @@ Infinity controllers + Spectron camera — the eyes and hands) and the
   min). Pass `plantName` (or `plantId`) to target a plant and `camera`
   (`main` top view default, `sub` under-canopy). If the user asks to
   "scan the plant/tent" or "take a photo and analyze it", use this.
+  The Hermes Desktop CannaAI pane also exposes this as a **Scan** header
+  button and a **Scan a plant** card in the Health tab (`POST /scan`,
+  `GET /scan/status` on the plugin API); when the job finishes the pane
+  submits a hidden chat prompt with the full report path so the agent
+  reads the report and breaks it down.
 - Diagnosis of an existing photo: `cannaai_analyze` on a photo. A score-0 result carrying an
   "Unstructured AI response" issue means the model's reply could not be
   parsed — that is a parser event, NOT a plant verdict. Say so plainly

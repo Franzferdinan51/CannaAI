@@ -876,6 +876,167 @@ def set_ai_model(payload: dict | None = Body(default=None)):
         return _mutate_error(exc, "model update failed")
 
 
+# --------------------------------------------------------------------------
+# One-click CannaAI scan (Spectron still -> vision analysis -> full report)
+# --------------------------------------------------------------------------
+
+_SCAN_STATE_PATH = Path.home() / ".hermes" / "cache" / "cannaai-scans" / "latest-scan-job.json"
+_scan_lock = threading.Lock()
+_scan_state: dict = {"jobId": None, "status": "idle", "scanning": False}
+_scan_tools_mod = None
+_scan_tools_mod_lock = threading.Lock()
+
+
+def _load_scan_tools():
+    """Load the sibling plugin tools.py (same directory tree) once, lazily."""
+    global _scan_tools_mod
+    if _scan_tools_mod is not None:
+        return _scan_tools_mod
+    with _scan_tools_mod_lock:
+        if _scan_tools_mod is not None:
+            return _scan_tools_mod
+        import importlib.util
+        root = Path(__file__).resolve().parent.parent
+        tools_path = root / "tools.py"
+        spec = importlib.util.spec_from_file_location("hermes_cannaai_scan_tools", tools_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load tools.py at {tools_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _scan_tools_mod = mod
+        return mod
+
+
+def _persist_scan_state(state: dict) -> None:
+    try:
+        _SCAN_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _SCAN_STATE_PATH.write_text(json.dumps(state, default=str))
+    except Exception:
+        pass
+
+
+def _load_scan_state_from_disk() -> None:
+    if _scan_state.get("jobId") or _scan_state.get("status") not in (None, "idle"):
+        return
+    try:
+        saved = json.loads(_SCAN_STATE_PATH.read_text())
+        if isinstance(saved, dict) and saved.get("jobId"):
+            # Never resume a "running" job from a previous process; it cannot still be alive.
+            if saved.get("status") == "running":
+                saved["status"] = "error"
+                saved["scanning"] = False
+                saved["error"] = "Scan was interrupted when the backend restarted. Run the scan again."
+            with _scan_lock:
+                _scan_state.update(saved)
+    except Exception:
+        pass
+
+
+def _scan_public(state: dict) -> dict:
+    out = {k: v for k, v in state.items() if k != "result"}
+    if state.get("status") == "done" and isinstance(state.get("result"), dict):
+        out["result"] = state["result"]
+    return out
+
+
+def _run_scan_job(job_id: str, args: dict) -> None:
+    started = time.time()
+    with _scan_lock:
+        _scan_state.update({
+            "jobId": job_id,
+            "status": "running",
+            "scanning": True,
+            "startedAt": _scan_state.get("startedAt"),
+            "plantName": args.get("plantName") or "",
+            "camera": args.get("camera") or "main",
+            "error": None,
+        })
+        progress = "Taking a fresh Spectron photo, then running CannaAI vision analysis. This usually takes 1–6 minutes."
+        _scan_state["progress"] = progress
+        _persist_scan_state(_scan_state)
+    try:
+        tools = _load_scan_tools()
+        raw = tools.cannaai_scan(args)
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parsed = None
+        if not isinstance(parsed, dict):
+            raise RuntimeError(str(raw)[:300] or "scan returned an unreadable response")
+        if not parsed.get("success"):
+            raise RuntimeError(str(parsed.get("error") or "scan failed")[:400])
+        with _scan_lock:
+            _scan_state.update({
+                "status": "done",
+                "scanning": False,
+                "finishedAt": datetime.now(timezone.utc).isoformat(),
+                "durationSeconds": round(time.time() - started, 1),
+                "result": parsed,
+                "error": None,
+            })
+            _persist_scan_state(_scan_state)
+        _invalidate_cache()
+    except Exception as exc:  # noqa: BLE001
+        with _scan_lock:
+            _scan_state.update({
+                "status": "error",
+                "scanning": False,
+                "finishedAt": datetime.now(timezone.utc).isoformat(),
+                "durationSeconds": round(time.time() - started, 1),
+                "error": (str(exc).replace("HTTP ", "") or "scan failed")[:500],
+            })
+            _persist_scan_state(_scan_state)
+
+
+@router.post("/scan")
+def start_scan(payload: dict | None = Body(default=None)):
+    """Start a fresh Spectron + CannaAI analysis in the background; poll /scan/status."""
+    _load_scan_state_from_disk()
+    payload = payload if isinstance(payload, dict) else {}
+    with _scan_lock:
+        if _scan_state.get("status") == "running" and _scan_state.get("scanning"):
+            return {"success": True, "scanning": True, "alreadyRunning": True, "jobId": _scan_state.get("jobId")}
+    camera = str(payload.get("camera") or "main").strip().lower()
+    if camera not in ("main", "sub"):
+        return {"success": False, "error": "camera must be 'main' or 'sub'"}
+    args: dict = {"camera": camera}
+    for key, max_len in (("plantName", 80), ("plantId", 80), ("leafSymptoms", 500),
+                         ("additionalNotes", 1000), ("model", 120), ("strain", 80), ("growthStage", 80)):
+        value = str(payload.get(key) or "").strip()
+        if value:
+            args[key] = value[:max_len]
+    job_id = "scan-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + os.urandom(2).hex()
+    with _scan_lock:
+        _scan_state.clear()
+        _scan_state.update({
+            "jobId": job_id,
+            "status": "running",
+            "scanning": True,
+            "startedAt": datetime.now(timezone.utc).isoformat(),
+            "plantName": args.get("plantName") or "",
+            "camera": camera,
+            "progress": "Starting scan…",
+            "error": None,
+        })
+        _persist_scan_state(_scan_state)
+    threading.Thread(target=_run_scan_job, args=(job_id, args), daemon=True, name="cannaai-scan").start()
+    return {"success": True, "scanning": True, "jobId": job_id}
+
+
+@router.get("/scan/status")
+def scan_status():
+    _load_scan_state_from_disk()
+    with _scan_lock:
+        state = dict(_scan_state)
+    if state.get("status") == "running" and state.get("startedAt"):
+        try:
+            started = datetime.fromisoformat(str(state["startedAt"]).replace("Z", "+00:00"))
+            state["elapsedSeconds"] = round((datetime.now(timezone.utc) - started).total_seconds(), 1)
+        except Exception:
+            pass
+    return {"success": True, **_scan_public(state)}
+
+
 @router.get("/overview")
 def overview():
     with _lock:

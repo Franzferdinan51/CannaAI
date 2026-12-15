@@ -10,6 +10,8 @@ import { jsx, jsxs } from 'react/jsx-runtime';
 const ID = 'cannaai-system';
 const PATH = '/cannaai';
 const PREFS_KEY = 'cannaai-plugin-prefs-v1';
+const SCAN_SENT_KEY = 'cannaai-scan-agent-sent-job';
+const SCAN_JOB_KEY = 'cannaai-scan-active-job';
 
 const DEFAULT_PREFS = {
   autoRefresh: 15,        // seconds; 0 = manual only
@@ -26,6 +28,8 @@ const DEFAULT_PREFS = {
   showControllers: true,
   notifyCritical: true,
   mutedAlertTypes: [],
+  scanPlantName: '',
+  scanCamera: 'main',
 };
 
 function loadPrefs() {
@@ -1182,7 +1186,136 @@ function rangeStatus(value, range) {
   return { tone: 'ok', label: 'In target range' };
 }
 
-function HealthReportsTab({ data, webUrl, prefs }) {
+function ScanPanel({ data, prefs, update, scanState, onStart }) {
+  const plants = (Array.isArray(data.plants) ? data.plants : []).filter((p) => p.active !== false);
+  const selectedPlant = plants.some((p) => p.name === prefs.scanPlantName)
+    ? prefs.scanPlantName
+    : (plants[0] ? plants[0].name : '');
+  const camera = prefs.scanCamera === 'sub' ? 'sub' : 'main';
+  const [symptoms, setSymptoms] = useState('');
+  const scan = scanState && scanState.data ? scanState.data : null;
+  const running = !!(scan && (scan.status === 'running' || scan.scanning));
+  const starting = !!(scanState && scanState.starting);
+  const result = scan && scan.status === 'done' && scan.result ? scan.result : null;
+  const report = result && result.report ? result.report : null;
+  const summary = result && result.summary ? result.summary : {};
+  const unstructured = !!(Array.isArray(summary.issues) && summary.issues.some((i) => String(i).toLowerCase().includes('unstructured')));
+  const handoff = scanState && scanState.handoff;
+  const err = (scanState && scanState.error) || (scan && scan.status === 'error' ? scan.error : null);
+
+  return jsxs('section', {
+    className: 'rounded-xl border p-3.5 space-y-3',
+    style: accentBorder,
+    'aria-label': 'CannaAI scan',
+    children: [
+      jsxs('div', { className: 'flex flex-wrap items-center justify-between gap-2', children: [
+        jsxs('div', { className: 'flex items-center gap-2', children: [
+          jsx('span', { className: 'flex h-6 w-6 items-center justify-center rounded-lg', style: accentTint, children: jsx(Glyph, { name: 'camera', className: 'h-3.5 w-3.5' }) }),
+          jsx('h2', { className: 'text-sm font-semibold', children: 'Scan a plant' }),
+          running ? jsx(Pill, { tone: 'warn', children: 'scanning' }) : null,
+        ] }),
+        jsx('span', { className: 'text-[10.5px] text-(--ui-text-tertiary)', children: 'Fresh Spectron photo → CannaAI vision analysis → full report to Hermes chat' }),
+      ] }),
+      jsxs('div', { className: 'grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)_auto] items-end', children: [
+        jsxs('label', { className: 'block space-y-1', children: [
+          jsx('span', { className: 'text-[10.5px] font-medium uppercase tracking-wider text-(--ui-text-tertiary)', children: 'Plant' }),
+          jsxs('select', {
+            value: selectedPlant,
+            disabled: running || starting || !plants.length,
+            'aria-label': 'Plant to scan',
+            onChange: (e) => update({ scanPlantName: e.target.value }),
+            className: selectClass,
+            children: [
+              plants.length ? null : jsx('option', { value: '', children: 'Tent-wide (no plant)' }, 'none'),
+              ...plants.map((p) => jsx('option', { value: p.name, children: p.name + (p.strain ? ' · ' + p.strain : '') }, p.id || p.name)),
+            ],
+          }),
+        ] }),
+        jsxs('label', { className: 'block space-y-1', children: [
+          jsx('span', { className: 'text-[10.5px] font-medium uppercase tracking-wider text-(--ui-text-tertiary)', children: 'Camera' }),
+          jsxs('select', {
+            value: camera,
+            disabled: running || starting,
+            'aria-label': 'Camera view',
+            onChange: (e) => update({ scanCamera: e.target.value }),
+            className: selectClass,
+            children: [
+              jsx('option', { value: 'main', children: 'Canopy (main)' }, 'main'),
+              jsx('option', { value: 'sub', children: 'Under-canopy (sub)' }, 'sub'),
+            ],
+          }),
+        ] }),
+        jsxs('label', { className: 'block space-y-1', children: [
+          jsx('span', { className: 'text-[10.5px] font-medium uppercase tracking-wider text-(--ui-text-tertiary)', children: 'Symptoms / notes (optional)' }),
+          jsx('input', {
+            type: 'text',
+            value: symptoms,
+            disabled: running || starting,
+            placeholder: 'e.g. yellow lower leaves, spots',
+            onChange: (e) => setSymptoms(e.target.value),
+            className: 'w-full rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) px-2.5 py-1.5 text-[12px] text-(--ui-text-primary) outline-none focus:border-(--ui-accent) disabled:opacity-50',
+          }),
+        ] }),
+        jsxs('button', {
+          type: 'button',
+          disabled: running || starting,
+          onClick: () => onStart({ plantName: selectedPlant, camera, leafSymptoms: symptoms }),
+          className: 'inline-flex h-[31px] items-center justify-center gap-1.5 rounded-lg border px-3 text-[12px] font-semibold text-(--ui-accent) disabled:opacity-50',
+          style: accentTint,
+          children: [
+            jsx(Glyph, { name: 'camera', className: 'h-3.5 w-3.5' }),
+            running ? 'Scanning…' : starting ? 'Starting…' : 'Scan now',
+          ],
+        }),
+      ] }),
+      running ? jsxs('div', { className: 'rounded-lg border border-(--ui-stroke-tertiary) px-3 py-2.5 space-y-1', role: 'status', 'aria-live': 'polite', children: [
+        jsxs('p', { className: 'text-[12px] font-medium', children: [
+          'Scanning ', scan.plantName || 'tent', ' (', (scan.camera || 'main') === 'sub' ? 'under-canopy' : 'canopy', ')…',
+        ] }),
+        jsx('p', { className: 'text-[11px] text-(--ui-text-secondary)', children: (scan.progress || 'Taking a fresh Spectron photo, then running CannaAI vision analysis.') + (typeof scan.elapsedSeconds === 'number' ? ' · ' + Math.round(scan.elapsedSeconds) + 's elapsed' : '') }),
+        jsx('div', { className: 'h-1 w-full overflow-hidden rounded-full bg-(--ui-stroke-tertiary)', children: jsx('div', { className: 'h-full w-1/2 rounded-full animate-pulse', style: { background: 'var(--ui-accent)' } }) }),
+      ] }) : null,
+      err && !running ? jsx('p', { className: 'rounded-lg border px-2.5 py-1.5 text-[11.5px] text-red-300 break-words', style: { borderColor: 'color-mix(in srgb, #f87171 35%, var(--ui-stroke-tertiary))' }, role: 'alert', children: 'Scan failed: ' + err }) : null,
+      result && report ? jsxs('div', { className: 'rounded-xl border border-(--ui-stroke-tertiary) p-3 space-y-2.5', children: [
+        jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
+          jsx(StatusDot, { tone: unstructured ? 'warn' : ((typeof summary.healthScore === 'number' && summary.healthScore >= 80) ? 'ok' : (typeof summary.healthScore === 'number' && summary.healthScore < 60 ? 'bad' : 'warn')) }),
+          jsx('span', { className: 'text-[13px] font-semibold', children: result.plant && result.plant.name ? result.plant.name : 'Tent scan' }),
+          unstructured
+            ? jsx(Pill, { tone: 'warn', children: 'unparsed model reply' })
+            : typeof summary.healthScore === 'number' ? jsx(Pill, { children: summary.healthScore + '/100' }) : null,
+          !unstructured && summary.severity ? jsx(Pill, { tone: severityTone(summary.severity), children: summary.severity }) : null,
+          !unstructured && summary.urgency ? jsx(Pill, { children: 'urgency ' + summary.urgency }) : null,
+          !unstructured && (typeof summary.confidence === 'number' || typeof summary.confidence === 'string') ? jsx(Pill, { children: 'confidence ' + summary.confidence }) : null,
+          jsx('span', { className: 'ml-auto text-[10px] text-(--ui-text-tertiary)', children: fmtWhen(scan.finishedAt) || '' }),
+        ] }),
+        unstructured
+          ? jsx('p', { className: 'rounded-lg border px-2.5 py-1.5 text-[11.5px] text-(--ui-text-secondary)', style: { borderColor: 'color-mix(in srgb, #fbbf24 35%, var(--ui-stroke-tertiary))' }, children: 'The vision model replied in a format CannaAI could not parse, so this scan is NOT a health verdict. The raw reply is in the report below; run the scan again or switch the model.' })
+          : jsx('p', { className: 'text-[12.5px] font-medium leading-snug break-words', children: summary.diagnosis || report.diagnosis || 'Analysis complete' }),
+        jsxs('p', { className: 'text-[10.5px] text-(--ui-text-tertiary) break-words', children: [
+          'Model ' + (result.model || summary.model || 'unknown'),
+          result.provider || summary.provider ? ' · ' + (result.provider || summary.provider) : '',
+          result.photoAttachedToPlant && result.photoAttachedToPlant.success ? ' · photo attached to plant' : '',
+          result.analysisSavedInCannaAI ? ' · analysis saved' : '',
+          typeof scan.durationSeconds === 'number' ? ' · ' + Math.round(scan.durationSeconds) + 's' : '',
+        ] }),
+        handoff === 'sent'
+          ? jsx('p', { className: 'text-[11px] text-(--ui-text-secondary)', role: 'status', children: 'Full report sent to Hermes chat — the agent will read and break it down.' })
+          : handoff && String(handoff).startsWith('failed')
+            ? jsx('p', { className: 'text-[11px] text-red-300 break-words', role: 'status', children: 'Report ready here, but sending to chat failed: ' + String(handoff).replace(/^failed:?/, '') + (result.fullReportPath ? ' — full report saved at ' + result.fullReportPath : '') })
+            : handoff === 'no-session'
+              ? jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Report ready' + (result.fullReportPath ? ' — saved at ' + result.fullReportPath : '') + '. Open a chat and ask me to review it.' })
+              : null,
+        result.fullReportPath ? jsx('p', { className: 'text-[10.5px] text-(--ui-text-tertiary) break-all', children: 'Full report file: ' + result.fullReportPath }) : null,
+        jsxs('details', { className: 'rounded-lg border border-(--ui-stroke-tertiary) px-2.5 py-2', children: [
+          jsxs('summary', { className: 'cursor-pointer text-[11.5px] font-medium text-(--ui-text-secondary)', children: ['Full report (', Object.keys(report).length, ' fields)'] }),
+          jsx('pre', { className: 'mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-(--ui-bg-card) p-2.5 text-[10.5px] leading-relaxed text-(--ui-text-secondary)', children: JSON.stringify(report, null, 2) }),
+        ] }),
+      ] }) : null,
+    ],
+  });
+}
+
+function HealthReportsTab({ data, webUrl, prefs, update, scanState, onStartScan }) {
   const today = data.today || {};
   const climate = today.climate || {};
   const plants = Array.isArray(data.plants) ? data.plants : [];
@@ -1261,6 +1394,7 @@ function HealthReportsTab({ data, webUrl, prefs }) {
   const actionSummary = Object.entries(actionCounts).map(([type, n]) => n + ' ' + typeLabel(type).toLowerCase()).join(' · ');
 
   return jsxs('div', { className: 'space-y-4', children: [
+    jsx(ScanPanel, { data, prefs, update, scanState, onStart: onStartScan }),
     jsxs('div', { className: 'grid grid-cols-2 lg:grid-cols-4 gap-3', children: [
       jsx(Tile, {
         label: 'Avg plant health',
@@ -1415,6 +1549,7 @@ function Page({ ctx, mounted }) {
   const [focusTick, setFocusTick] = useState(0);
   const [confirmClear, setConfirmClear] = useState(null);
   const [modelState, setModelState] = useState({ data: null, loading: false, saving: false, error: null, message: null });
+  const [scanState, setScanState] = useState({ data: null, starting: false, error: null, handoff: null });
   const { prefs, update, reset } = usePrefs();
 
   const load = useCallback(async (silent) => {
@@ -1520,6 +1655,143 @@ function Page({ ctx, mounted }) {
     await load(false);
     emitChanged();
   }, [load]);
+
+  // ---- CannaAI scan: background job in plugin_api -> full report -> Hermes chat
+  const handoffScanReport = useCallback(async (job) => {
+    if (!job || job.status !== 'done' || !job.jobId || !job.result) return;
+    const result = job.result;
+    let already = false;
+    try { already = window.localStorage.getItem(SCAN_SENT_KEY) === job.jobId; } catch { /* ignore */ }
+    if (already) {
+      if (mounted()) setScanState((s) => ({ ...s, handoff: 'sent' }));
+      return;
+    }
+    try { window.localStorage.setItem(SCAN_SENT_KEY, job.jobId); } catch { /* ignore */ }
+    const summary = result.summary || {};
+    const unstructured = Array.isArray(summary.issues) && summary.issues.some((i) => String(i).toLowerCase().includes('unstructured'));
+    const plantName = (result.plant && result.plant.name) || job.plantName || 'tent';
+    const lines = [
+      'CannaAI scan completed for ' + plantName + ' (' + (job.camera || 'main') + ' view).',
+      'Diagnosis: ' + (summary.diagnosis || (result.report && result.report.diagnosis) || 'analysis complete'),
+      'Health score: ' + (summary.healthScore != null ? summary.healthScore + '/100' : 'n/a') +
+        ' · severity: ' + (summary.severity || 'n/a') +
+        ' · urgency: ' + (summary.urgency || 'n/a') +
+        ' · confidence: ' + (summary.confidence != null ? summary.confidence : 'n/a'),
+      'Model: ' + (result.model || summary.model || 'unknown') + (result.provider ? ' (' + result.provider + ')' : ''),
+      'Photo attached to plant: ' + (result.photoAttachedToPlant && result.photoAttachedToPlant.success ? 'yes' : 'no') +
+        ' · analysis saved in CannaAI: ' + (result.analysisSavedInCannaAI ? 'yes' : 'no'),
+    ];
+    if (unstructured) {
+      lines.push('NOTE: The vision model replied in a format CannaAI could not parse ("Unstructured AI response"). This is a parser/format event, NOT a plant verdict. Do not treat the 0 score as health. Read the raw reply in the report, tell me what it actually says if possible, and recommend re-running the scan or switching the model.');
+    }
+    if (result.fullReportPath) {
+      lines.push('Full structured report JSON: ' + result.fullReportPath);
+      lines.push('Read that full report file and give me the complete breakdown and recommended next steps.');
+    } else {
+      lines.push('Full report JSON:', JSON.stringify(result.report || summary).slice(0, 14000));
+    }
+    const sid = host.state && host.state.activeSessionId ? host.state.activeSessionId.get() : null;
+    if (!sid) {
+      if (mounted()) setScanState((s) => ({ ...s, handoff: 'no-session' }));
+      return;
+    }
+    try {
+      if (host.request) {
+        await host.request('prompt.submit', {
+          session_id: sid,
+          text: lines.join('\n'),
+          display_kind: 'hidden',
+          input_id: 'cannaai-' + job.jobId,
+        });
+      }
+      if (mounted()) setScanState((s) => ({ ...s, handoff: 'sent' }));
+    } catch (err) {
+      if (mounted()) setScanState((s) => ({ ...s, handoff: 'failed:' + (err && err.message ? err.message : 'could not reach chat') }));
+    }
+  }, [mounted]);
+
+  const applyScanStatus = useCallback((res, allowHandoff) => {
+    if (!res || typeof res !== 'object' || !res.jobId) return;
+    setScanState((s) => ({
+      ...s,
+      data: res,
+      starting: false,
+      error: res.status === 'error' ? (res.error || 'Scan failed') : null,
+    }));
+    if (res.status === 'done') void handoffScanReport(res);
+    else if (res.status === 'error') setNotice('Scan failed: ' + (res.error || 'unknown error'));
+  }, [handoffScanReport]);
+
+  const pollScan = useCallback(async () => {
+    try {
+      const res = await ctx.rest('/scan/status', { timeoutMs: 15000 });
+      if (mounted() && res && typeof res === 'object') applyScanStatus(res, true);
+      return res;
+    } catch (err) {
+      if (mounted()) setScanState((s) => ({ ...s, error: err && err.message ? err.message : 'Could not read scan status' }));
+      return null;
+    }
+  }, [applyScanStatus, ctx, mounted]);
+
+  const startScan = useCallback(async (opts) => {
+    if (!mounted()) return;
+    const args = opts && typeof opts === 'object' ? opts : {};
+    setScanState((s) => ({ ...s, starting: true, error: null, handoff: null }));
+    setNotice(null);
+    try {
+      const res = await ctx.rest('/scan', { method: 'POST', body: args, timeoutMs: 20000 });
+      if (!mounted()) return;
+      if (!res || res.success === false) {
+        const msg = (res && res.error) || 'could not start scan';
+        setScanState((s) => ({ ...s, starting: false, error: msg }));
+        setNotice('Scan failed to start: ' + msg);
+        return;
+      }
+      try { if (res.jobId) window.sessionStorage.setItem(SCAN_JOB_KEY, res.jobId); } catch { /* ignore */ }
+      setScanState((s) => ({
+        ...s,
+        starting: false,
+        error: null,
+        handoff: null,
+        data: { success: true, status: 'running', scanning: true, jobId: res.jobId, plantName: args.plantName || '', camera: args.camera || 'main', startedAt: new Date().toISOString(), progress: 'Starting the Spectron snapshot and vision analysis…' },
+      }));
+      setNotice('Scan started' + (args.plantName ? ' for ' + args.plantName : '') + ' (' + ((args.camera || 'main') === 'sub' ? 'under-canopy' : 'canopy') + '). This takes 1–6 minutes.');
+      void pollScan();
+    } catch (err) {
+      if (!mounted()) return;
+      const msg = err && err.message ? err.message : 'request failed';
+      setScanState((s) => ({ ...s, starting: false, error: msg }));
+      setNotice('Scan failed to start: ' + msg);
+    }
+  }, [ctx, mounted, pollScan]);
+
+  const scanRunning = !!(scanState.data && (scanState.data.status === 'running' || scanState.data.scanning));
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await ctx.rest('/scan/status', { timeoutMs: 15000 });
+        if (!mounted() || !res || typeof res !== 'object' || !res.jobId) return;
+        if (res.status === 'done' && res.jobId) {
+          let owned = false;
+          try { owned = window.sessionStorage.getItem(SCAN_JOB_KEY) === res.jobId; } catch { /* ignore */ }
+          setScanState((s) => ({ ...s, data: res, error: res.status === 'error' ? (res.error || null) : null }));
+          if (owned) void handoffScanReport(res);
+          else {
+            try { if (!window.localStorage.getItem(SCAN_SENT_KEY)) window.localStorage.setItem(SCAN_SENT_KEY, res.jobId); } catch { /* ignore */ }
+          }
+        } else {
+          applyScanStatus(res, false);
+        }
+      } catch { /* scan status is optional */ }
+    })();
+  }, [applyScanStatus, ctx, handoffScanReport, mounted]);
+
+  useEffect(() => {
+    if (!scanRunning) return undefined;
+    const timer = setInterval(() => { void pollScan(); }, 3000);
+    return () => clearInterval(timer);
+  }, [pollScan, scanRunning]);
 
   useEffect(() => {
     void loadModels(false);
@@ -1664,6 +1936,24 @@ function Page({ ctx, mounted }) {
             })) }),
             jsxs('button', {
               type: 'button',
+              disabled: scanRunning || scanState.starting || !data,
+              title: 'Take a fresh Spectron photo, run CannaAI analysis, and send the full report to Hermes chat',
+              onClick: () => {
+                const plants = (data && Array.isArray(data.plants) ? data.plants : []).filter((p) => p.active !== false);
+                const plant = prefs.scanPlantName && plants.some((p) => p.name === prefs.scanPlantName)
+                  ? prefs.scanPlantName
+                  : (plants[0] ? plants[0].name : '');
+                void startScan({ plantName: plant, camera: prefs.scanCamera === 'sub' ? 'sub' : 'main' });
+              },
+              className: 'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-semibold text-(--ui-accent) transition-colors disabled:opacity-50',
+              style: accentTint,
+              children: [
+                jsx(Glyph, { name: 'camera', className: 'h-3.5 w-3.5' }),
+                scanRunning ? 'Scanning…' : scanState.starting ? 'Starting…' : 'Scan',
+              ],
+            }),
+            jsxs('button', {
+              type: 'button',
               onClick: () => void refreshNow(),
               disabled: refreshing,
               className: 'inline-flex items-center gap-1.5 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) px-2.5 py-1.5 text-[12px] font-medium text-(--ui-text-secondary) transition-colors hover:text-(--ui-text-primary) disabled:opacity-60',
@@ -1786,7 +2076,7 @@ function Page({ ctx, mounted }) {
       : null,
 
     data && tab === 'reports'
-      ? jsx(HealthReportsTab, { data, webUrl: data.webUrl, prefs })
+      ? jsx(HealthReportsTab, { data, webUrl: data.webUrl, prefs, update, scanState, onStartScan: startScan })
       : null,
 
     data && tab === 'overview'
