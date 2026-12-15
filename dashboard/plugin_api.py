@@ -1,0 +1,899 @@
+"""CannaAI System — desktop sidebar backend routes.
+
+Mounted at /api/plugins/cannaai-system/. Snapshot proxy + small action surface
+for the CannaAI grow backend (configured in ../local_config.json or CANNAAI_URL).
+
+Design: the read route always answers from an in-memory cache and refreshes in a
+daemon thread, so a slow or unreachable CannaAI never times out the desktop
+pane. The last good snapshot is also persisted to disk and served with
+`stale: true` when CannaAI is unreachable. Every failure is reported in
+`errors` instead of raising 500.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Body
+
+router = APIRouter()
+
+_CONFIG_PATH = Path(__file__).resolve().parent.parent / "local_config.json"
+_CACHE_TTL_S = 10.0
+_HTTP_TIMEOUT_S = 7.0
+_DISK_CACHE_PATH = Path.home() / ".hermes" / "cache" / "cannaai-system-last-snapshot.json"
+
+_lock = threading.Lock()
+_cache: dict = {"data": None, "at": 0.0, "refreshing": False}
+
+_REVENUE_CATEGORIES = {"revenue", "sale", "sales", "income"}
+
+
+def _config() -> dict:
+    try:
+        cfg = json.loads(_CONFIG_PATH.read_text())
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def _cannai_url() -> str:
+    env = (os.environ.get("CANNAAI_URL") or os.environ.get("CANNAI_URL") or "").strip()
+    if env:
+        return env.rstrip("/")
+    cfg = _config()
+    for key in ("cannai_url", "cannaai_url", "url"):
+        value = str(cfg.get(key) or "").strip()
+        if value:
+            return value.rstrip("/")
+    return "http://127.0.0.1:3000"
+
+
+def _cannai_web_url() -> str:
+    env = (os.environ.get("CANNAAI_WEB_URL") or "").strip()
+    if env:
+        return env.rstrip("/")
+    cfg = _config()
+    for key in ("cannai_web_url", "cannaai_web_url", "web_url"):
+        value = str(cfg.get(key) or "").strip()
+        if value:
+            return value.rstrip("/")
+    base = _cannai_url()
+    if base.endswith(":3000"):
+        return base[:-5] + ":5174"
+    return base
+
+
+def _auth_headers() -> dict:
+    token = (os.environ.get("CANNAAI_API_TOKEN") or "").strip()
+    return {"Authorization": f"Bearer {token}", "X-CannaAI-API-Token": token} if token else {}
+
+
+def _get_json(path: str, timeout: float = _HTTP_TIMEOUT_S):
+    url = _cannai_url() + path
+    req = urllib.request.Request(url, headers={"Accept": "application/json", **_auth_headers()})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def _send_json(method: str, path: str, body: dict | None = None, timeout: float = _HTTP_TIMEOUT_S):
+    url = _cannai_url() + path
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Accept": "application/json", **_auth_headers()}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", "replace")
+        try:
+            return json.loads(raw) if raw.strip() else {}
+        except Exception:
+            return {"raw": raw}
+
+
+def _safe(fetch):
+    try:
+        return fetch(), None
+    except urllib.error.HTTPError as exc:
+        return None, f"HTTP {exc.code}"
+    except Exception as exc:  # noqa: BLE001 — surfaced in the payload
+        reason = getattr(exc, "reason", None) or str(exc)
+        return None, str(reason)[:160]
+
+
+def _invalidate_cache() -> None:
+    with _lock:
+        _cache["data"] = None
+        _cache["at"] = 0.0
+
+
+def _save_disk_cache(data: dict) -> None:
+    try:
+        _DISK_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _DISK_CACHE_PATH.write_text(json.dumps(data, default=str))
+    except Exception:
+        pass
+
+
+def _load_disk_cache() -> dict | None:
+    try:
+        raw = json.loads(_DISK_CACHE_PATH.read_text())
+        return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------ compaction
+
+def _image_url(url) -> str:
+    value = str(url or "")
+    if not value:
+        return ""
+    if value.startswith("http://") or value.startswith("https://") or value.startswith("data:"):
+        return value
+    return _cannai_url() + (value if value.startswith("/") else "/" + value)
+
+
+def _compact_image(image) -> dict:
+    if not isinstance(image, dict):
+        return {}
+    return {
+        "id": image.get("id"),
+        "url": _image_url(image.get("url")),
+        "capturedAt": image.get("capturedAt") or image.get("uploadedAt"),
+        "description": (image.get("description") or "")[:240] or None,
+        "isPrimary": bool(image.get("isPrimary")),
+    }
+
+
+def _compact_images(images) -> list:
+    if not isinstance(images, list):
+        return []
+    out = [_compact_image(i) for i in images if isinstance(i, dict)]
+    out.sort(key=lambda i: (not i.get("isPrimary"), str(i.get("capturedAt") or "")), reverse=False)
+    return out[:6]
+
+
+def _compact_plant(p) -> dict:
+    if not isinstance(p, dict):
+        return {}
+    health = p.get("health") if isinstance(p.get("health"), dict) else {}
+    strain = p.get("strain") if isinstance(p.get("strain"), dict) else {}
+    room = p.get("room") if isinstance(p.get("room"), dict) else {}
+    loc = p.get("location") if isinstance(p.get("location"), dict) else {}
+    return {
+        "id": p.get("id"),
+        "name": p.get("name") or "Unnamed",
+        "stage": p.get("stage") or None,
+        "active": p.get("isActive", True),
+        "strain": strain.get("name") or None,
+        "room": room.get("name") or loc.get("name") or None,
+        "plantedDate": p.get("plantedDate"),
+        "age": p.get("age"),
+        "healthScore": health.get("score"),
+        "healthStatus": health.get("status") or None,
+        "notes": (p.get("notes") or "")[:240],
+        "images": _compact_images(p.get("images")),
+    }
+
+
+def _compact_plants(raw) -> list:
+    plants = ((raw or {}).get("data") or {}).get("plants") if isinstance(raw, dict) else None
+    if not isinstance(plants, list):
+        return []
+    return [_compact_plant(p) for p in plants if isinstance(p, dict)]
+
+
+def _compact_alerts(raw) -> list:
+    alerts = raw.get("data") if isinstance(raw, dict) else None
+    if isinstance(alerts, dict):
+        alerts = alerts.get("alerts") or alerts.get("data") or []
+    if not isinstance(alerts, list):
+        return []
+    out = []
+    for a in alerts:
+        if not isinstance(a, dict):
+            continue
+        out.append({
+            "id": a.get("id"),
+            "type": a.get("type"),
+            "sensorId": a.get("sensorId"),
+            "severity": a.get("severity") or "info",
+            "message": a.get("message") or "",
+            "acknowledged": bool(a.get("acknowledged")),
+            "createdAt": a.get("createdAt"),
+            "updatedAt": a.get("updatedAt"),
+        })
+    out.sort(key=lambda a: a["acknowledged"])
+    return out[:50]
+
+
+def _compact_sensors(raw) -> list:
+    data = (raw or {}).get("data") if isinstance(raw, dict) else None
+    sensors = list(data.values()) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    out = []
+    for s in sensors:
+        if not isinstance(s, dict):
+            continue
+        reading = s.get("reading")
+        if isinstance(reading, dict):
+            reading = None
+        out.append({
+            "id": s.get("sensorId") or s.get("id"),
+            "name": s.get("name") or s.get("sensorId") or "Sensor",
+            "temperature": s.get("temperature"),
+            "humidity": s.get("humidity"),
+            "vpd": s.get("vpd"),
+            "reading": reading,
+            "lastUpdated": s.get("lastUpdated") or s.get("updatedAt"),
+        })
+    return out
+
+
+def _num(value):
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def _downsample(points: list, limit: int = 60) -> list:
+    if len(points) <= limit:
+        return points
+    step = math.ceil(len(points) / limit)
+    sampled = points[::step]
+    if sampled and sampled[-1] is not points[-1]:
+        sampled.append(points[-1])
+    return sampled
+
+
+def _compact_today(raw) -> dict:
+    data = (raw or {}).get("data") if isinstance(raw, dict) else None
+    if not isinstance(data, dict):
+        return {}
+    rooms = []
+    for r in data.get("rooms") or []:
+        if isinstance(r, dict):
+            rooms.append({
+                "id": r.get("id"),
+                "name": r.get("name") or "Room",
+                "temp": r.get("temp"),
+                "humidity": r.get("humidity"),
+                "active": bool(r.get("active")),
+            })
+    tasks = []
+    for t in data.get("tasks") or []:
+        if isinstance(t, dict):
+            tasks.append({
+                "id": t.get("id"),
+                "title": t.get("title") or "Task",
+                "description": (t.get("description") or "")[:240] or None,
+                "type": t.get("type"),
+                "priority": t.get("priority"),
+                "status": t.get("status") or "pending",
+                "plantId": t.get("plantId"),
+                "scheduledAt": t.get("scheduledAt"),
+                "createdAt": t.get("createdAt"),
+            })
+    climate_raw = data.get("climate") if isinstance(data.get("climate"), dict) else None
+    climate = None
+    if climate_raw:
+        ports = []
+        for port in climate_raw.get("ports") or []:
+            if isinstance(port, dict):
+                ports.append({
+                    "port": port.get("port"),
+                    "name": port.get("name") or f"Port {port.get('port')}",
+                    "speed": port.get("speed"),
+                    "mode": port.get("mode"),
+                    "on": bool(port.get("on")),
+                })
+        climate = {
+            "sensorId": climate_raw.get("sensorId"),
+            "sensorName": climate_raw.get("sensorName") or "Grow sensor",
+            "timestamp": climate_raw.get("timestamp"),
+            "temperature": climate_raw.get("temperature"),
+            "humidity": climate_raw.get("humidity"),
+            "vpd": climate_raw.get("vpd"),
+            "vpdDevice": climate_raw.get("vpdDevice"),
+            "vpdCalculated": climate_raw.get("vpdCalculated"),
+            "source": climate_raw.get("source"),
+            "ports": ports,
+        }
+
+    history = data.get("last24Hours") if isinstance(data.get("last24Hours"), dict) else {}
+    raw_points = history.get("points") if isinstance(history.get("points"), list) else []
+    points = []
+    for p in raw_points:
+        if isinstance(p, dict):
+            points.append({
+                "timestamp": p.get("timestamp"),
+                "temperature": _num(p.get("temperature")),
+                "humidity": _num(p.get("humidity")),
+                "vpd": _num(p.get("vpd")),
+            })
+    stats = {}
+    for key in ("temperature", "humidity", "vpd"):
+        s = history.get(key) if isinstance(history.get(key), dict) else {}
+        stats[key] = {
+            "min": _num(s.get("min")),
+            "max": _num(s.get("max")),
+            "average": _num(s.get("average")),
+            "count": s.get("count") if isinstance(s.get("count"), int) else None,
+        }
+
+    plant_names = {p.get("id"): p.get("name") for p in data.get("plants") or [] if isinstance(p, dict)}
+    analyses = []
+    for a in data.get("analyses") or []:
+        if not isinstance(a, dict):
+            continue
+        result = a.get("result")
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except Exception:
+                result = {}
+        result = result if isinstance(result, dict) else {}
+        analyses.append({
+            "id": a.get("id"),
+            "plantId": a.get("plantId"),
+            "plantName": a.get("plantName") or plant_names.get(a.get("plantId")),
+            "provider": a.get("provider"),
+            "createdAt": a.get("createdAt"),
+            "diagnosis": (result.get("diagnosis") or "")[:200] or None,
+            "summary": (result.get("summary") or "")[:320] or None,
+            "healthScore": _num(result.get("healthScore")),
+            "severity": result.get("severity"),
+            "urgency": result.get("urgency"),
+        })
+
+    actions = []
+    for act in data.get("actions") or []:
+        if isinstance(act, dict):
+            actions.append({
+                "id": act.get("id"),
+                "plantId": act.get("plantId"),
+                "plantName": plant_names.get(act.get("plantId")),
+                "type": act.get("type") or "observation",
+                "description": (act.get("description") or "")[:300],
+                "status": act.get("status"),
+                "createdAt": act.get("createdAt"),
+            })
+        if len(actions) >= 10:
+            break
+
+    latest = data.get("latestPhoto") if isinstance(data.get("latestPhoto"), dict) else None
+    latest_photo = None
+    if latest and isinstance(latest.get("image"), dict):
+        img = _compact_image(latest.get("image"))
+        if img.get("url"):
+            latest_photo = {
+                "plantId": latest.get("plantId"),
+                "plantName": latest.get("plantName") or "Plant",
+                "image": img,
+            }
+
+    return {
+        "generatedAt": data.get("generatedAt"),
+        "rooms": rooms,
+        "taskCount": len(tasks),
+        "tasksDue": sum(1 for t in tasks if t.get("status") not in ("completed", "cancelled")),
+        "tasks": tasks,
+        "climate": climate,
+        "last24Hours": {"stats": stats, "points": _downsample(points)},
+        "analyses": analyses,
+        "actions": actions,
+        "latestPhoto": latest_photo,
+        "targets": data.get("targets") if isinstance(data.get("targets"), dict) else {},
+    }
+
+
+def _compact_controllers(raw) -> list:
+    controllers = raw.get("controllers") if isinstance(raw, dict) else None
+    if not isinstance(controllers, list):
+        return []
+    out = []
+    for c in controllers:
+        if not isinstance(c, dict):
+            continue
+        devices = []
+        for d in c.get("devices") or []:
+            if isinstance(d, dict):
+                devices.append({
+                    "port": d.get("port"),
+                    "name": d.get("name") or f"Port {d.get('port')}",
+                    "mode": d.get("mode"),
+                    "currentOn": bool(d.get("currentOn")),
+                    "currentSpeed": d.get("currentSpeed"),
+                    "dutyPct": d.get("dutyPct"),
+                    "avgSpeed": d.get("avgSpeed"),
+                })
+        out.append({
+            "sensorId": c.get("sensorId"),
+            "name": c.get("name") or "Controller",
+            "lastValue": c.get("lastValue"),
+            "lastUpdated": c.get("lastUpdated"),
+            "devices": devices,
+        })
+    return out
+
+
+def _compact_finances(costs_raw, harvest_raw) -> dict:
+    records = []
+    if isinstance(costs_raw, dict):
+        data = costs_raw.get("data")
+        if isinstance(data, dict):
+            records = data.get("costRecords") or []
+        elif isinstance(data, list):
+            records = data
+    clean = []
+    revenue = 0.0
+    expenses = 0.0
+    weekly_spend = 0.0
+    by_category: dict[str, float] = {}
+    now = datetime.now(timezone.utc)
+    week_ago = now - timedelta(days=7)
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        amount = _num(r.get("amount"))
+        if amount is None:
+            continue
+        category = str(r.get("category") or "other")
+        occurred = r.get("occurredAt") or r.get("createdAt")
+        clean.append({
+            "id": r.get("id"),
+            "category": category,
+            "amount": round(amount, 2),
+            "occurredAt": occurred,
+            "note": (r.get("note") or "")[:200] or None,
+        })
+        if category.lower() in _REVENUE_CATEGORIES:
+            revenue += amount
+        else:
+            expenses += amount
+            by_category[category] = round(by_category.get(category, 0.0) + amount, 2)
+            if occurred:
+                try:
+                    dt = datetime.fromisoformat(str(occurred).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if dt >= week_ago:
+                        weekly_spend += amount
+                except Exception:
+                    pass
+    clean.sort(key=lambda r: str(r.get("occurredAt") or ""), reverse=True)
+
+    harvests = []
+    if isinstance(harvest_raw, dict):
+        data = harvest_raw.get("data")
+        if isinstance(data, dict):
+            harvests = data.get("harvests") or []
+        elif isinstance(data, list):
+            harvests = data
+    dry_grams = 0.0
+    wet_grams = 0.0
+    harvest_count = 0
+    for h in harvests:
+        if not isinstance(h, dict):
+            continue
+        harvest_count += 1
+        d = _num(h.get("dryWeightGrams"))
+        w = _num(h.get("wetWeightGrams"))
+        if d is not None:
+            dry_grams += d
+        if w is not None:
+            wet_grams += w
+    net = revenue - expenses
+    margin = round((net / revenue) * 100, 2) if revenue > 0 else None
+    cost_per_gram = round(expenses / dry_grams, 2) if dry_grams > 0 else None
+    return {
+        "recordCount": len(clean),
+        "totals": {
+            "revenue": round(revenue, 2),
+            "expenses": round(expenses, 2),
+            "net": round(net, 2),
+            "marginPct": margin,
+            "weeklySpend": round(weekly_spend, 2),
+        },
+        "byCategory": dict(sorted(by_category.items(), key=lambda kv: abs(kv[1]), reverse=True)[:8]),
+        "recent": clean[:10],
+        "harvest": {
+            "count": harvest_count,
+            "dryGrams": round(dry_grams, 1),
+            "wetGrams": round(wet_grams, 1),
+            "costPerGram": cost_per_gram,
+        },
+    }
+
+
+def _fetch_snapshot() -> dict:
+    calls = {
+        "health": "/api/health",
+        "today": "/api/grow/today",
+        "plants": "/api/plants?limit=50",
+        "sensors": "/api/sensors/data/latest",
+        "alerts": "/api/alerts",
+        "controllers": "/api/sensors/ac-infinity",
+        "costs": "/api/costs",
+        "harvest": "/api/harvest",
+    }
+    errors: list[str] = []
+    results: dict = {}
+    with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+        futures = {name: pool.submit(_safe, lambda p=path: _get_json(p)) for name, path in calls.items()}
+        for name, fut in futures.items():
+            value, error = fut.result()
+            results[name] = value
+            if error:
+                errors.append(f"{name}: {error}")
+    health = results.get("health") if isinstance(results.get("health"), dict) else {}
+    providers = health.get("providers") if isinstance(health.get("providers"), dict) else {}
+    memory = health.get("memory") if isinstance(health.get("memory"), dict) else {}
+    cache = health.get("analyzeCache") if isinstance(health.get("analyzeCache"), dict) else {}
+    today = _compact_today(results.get("today"))
+    today_raw = results.get("today") if isinstance(results.get("today"), dict) else {}
+    today_plants = ((today_raw.get("data") or {}).get("plants") if isinstance(today_raw.get("data"), dict) else None) or []
+    plants = [_compact_plant(p) for p in today_plants if isinstance(p, dict)] if today_plants else _compact_plants(results.get("plants"))
+    return {
+        "success": True,
+        "url": _cannai_url(),
+        "webUrl": _cannai_web_url(),
+        "fetchedAt": datetime.now(timezone.utc).isoformat(),
+        "reachable": results.get("health") is not None,
+        "stale": False,
+        "errors": errors,
+        "health": {
+            "status": health.get("status"),
+            "environment": health.get("environment"),
+            "version": health.get("version"),
+            "uptimeSeconds": health.get("uptime"),
+            "providers": {
+                "primary": providers.get("primary"),
+                "available": providers.get("available") or [],
+                "visionModel": providers.get("visionModel") or None,
+                "visionModelSource": providers.get("visionModelSource") or None,
+            },
+            "memory": {
+                "rssMB": memory.get("rssMB"),
+                "heapUsedMB": memory.get("heapUsedMB"),
+            },
+            "analyzeCache": {
+                "enabled": cache.get("enabled"),
+                "entries": cache.get("entries"),
+                "hitRate": cache.get("hitRate"),
+            },
+        },
+        "today": today,
+        "plants": plants,
+        "sensors": _compact_sensors(results.get("sensors")),
+        "alerts": _compact_alerts(results.get("alerts")),
+        "controllers": _compact_controllers(results.get("controllers")),
+        "finances": _compact_finances(results.get("costs"), results.get("harvest")),
+    }
+
+
+def _refresh_worker() -> None:
+    try:
+        data = _fetch_snapshot()
+        has_payload = bool(data.get("today") or data.get("plants") or data.get("alerts") or data.get("sensors"))
+        if not data.get("reachable") and not has_payload:
+            # Total outage: raise so the fallback below serves the last good
+            # snapshot from disk with stale=true instead of an empty shell.
+            raise RuntimeError("; ".join(data.get("errors") or ["CannaAI unreachable"])[:160])
+        with _lock:
+            _cache["data"] = data
+            _cache["at"] = time.time()
+        _save_disk_cache(data)
+    except Exception as exc:  # noqa: BLE001
+        with _lock:
+            previous = _cache.get("data")
+        if not isinstance(previous, dict):
+            previous = _load_disk_cache() or {}
+        fallback = {
+            **previous,
+            "success": True,
+            "reachable": False,
+            "stale": True,
+            "staleReason": str(exc)[:160],
+            "errors": [f"snapshot: {str(exc)[:160]}"],
+            "fetchedAt": previous.get("fetchedAt") or datetime.now(timezone.utc).isoformat(),
+        }
+        with _lock:
+            _cache["data"] = fallback
+            _cache["at"] = time.time()
+    finally:
+        with _lock:
+            _cache["refreshing"] = False
+
+
+def _start_refresh() -> bool:
+    with _lock:
+        if _cache["refreshing"]:
+            return False
+        _cache["refreshing"] = True
+    threading.Thread(target=_refresh_worker, daemon=True, name="cannaai-overview-refresh").start()
+    return True
+
+
+# ------------------------------------------------------------------- routes
+
+@router.get("/ping")
+def ping():
+    return {"success": True, "service": "cannaai-system", "url": _cannai_url()}
+
+
+def _mutate_error(exc: Exception, fallback: str) -> dict:
+    if isinstance(exc, urllib.error.HTTPError):
+        detail = ""
+        try:
+            raw = exc.read().decode("utf-8", "replace")
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    detail = str(parsed.get("error") or parsed.get("message") or parsed.get("detail") or "")
+                else:
+                    detail = raw
+            except Exception:
+                detail = raw
+        except Exception:
+            detail = ""
+        msg = f"HTTP {exc.code}" + (f": {detail.strip()[:160]}" if detail.strip() else "")
+        return {"success": False, "error": msg}
+    reason = getattr(exc, "reason", None) or str(exc)
+    return {"success": False, "error": (str(reason)[:160] or fallback)}
+
+
+@router.post("/alerts/clear")
+def clear_alerts(payload: dict | None = Body(default=None)):
+    """Clear alerts on the CannaAI backend.
+
+    payload: {"scope": "all" | "open", "ids": ["..."]} (all optional; defaults to all).
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    scope = "open" if str(payload.get("scope") or "all").lower() == "open" else "all"
+    ids = payload.get("ids")
+    params = []
+    if isinstance(ids, list) and ids:
+        params.append("ids=" + urllib.parse.quote(",".join(str(i) for i in ids), safe=","))
+    elif scope == "open":
+        params.append("acknowledged=false")
+    path = "/api/alerts" + ("?" + "&".join(params) if params else "")
+    try:
+        body = _send_json("DELETE", path)
+        deleted = body.get("deleted", body.get("cleared", 0)) if isinstance(body, dict) else 0
+        _invalidate_cache()
+        return {"success": True, "deleted": deleted if isinstance(deleted, int) else 0, "scope": scope}
+    except Exception as exc:  # noqa: BLE001
+        return {**_mutate_error(exc, "clear failed"), "deleted": 0, "scope": scope}
+
+
+@router.post("/alerts/{alert_id}/acknowledge")
+def acknowledge_alert(alert_id: str, payload: dict | None = Body(default=None)):
+    payload = payload if isinstance(payload, dict) else {}
+    acknowledged = payload.get("acknowledged", True)
+    if not isinstance(acknowledged, bool):
+        acknowledged = True
+    try:
+        body = _send_json("PUT", "/api/alerts/" + urllib.parse.quote(alert_id, safe=""), {"acknowledged": acknowledged})
+        _invalidate_cache()
+        return {"success": True, "acknowledged": acknowledged, "alert": (body or {}).get("data") if isinstance(body, dict) else None}
+    except Exception as exc:  # noqa: BLE001
+        return _mutate_error(exc, "acknowledge failed")
+
+
+@router.delete("/alerts/{alert_id}")
+def delete_alert(alert_id: str):
+    try:
+        _send_json("DELETE", "/api/alerts/" + urllib.parse.quote(alert_id, safe=""))
+        _invalidate_cache()
+        return {"success": True, "deleted": alert_id}
+    except Exception as exc:  # noqa: BLE001
+        return _mutate_error(exc, "delete failed")
+
+
+@router.post("/tasks")
+def create_task(payload: dict | None = Body(default=None)):
+    payload = payload if isinstance(payload, dict) else {}
+    title = str(payload.get("title") or "").strip()
+    if not title:
+        return {"success": False, "error": "title is required"}
+    body: dict = {"title": title[:200]}
+    for field in ("description", "type", "priority", "plantId"):
+        if payload.get(field):
+            body[field] = str(payload.get(field))[:200]
+    try:
+        result = _send_json("POST", "/api/tasks", body)
+        _invalidate_cache()
+        task = (result or {}).get("data") if isinstance(result, dict) else None
+        return {"success": True, "task": task}
+    except Exception as exc:  # noqa: BLE001
+        return _mutate_error(exc, "create task failed")
+
+
+@router.post("/tasks/{task_id}/complete")
+def complete_task(task_id: str, payload: dict | None = Body(default=None)):
+    payload = payload if isinstance(payload, dict) else {}
+    body = {"notes": str(payload.get("notes"))[:5000]} if payload.get("notes") else {}
+    try:
+        result = _send_json("POST", "/api/tasks/" + urllib.parse.quote(task_id, safe="") + "/complete", body)
+        _invalidate_cache()
+        task = (result or {}).get("data") if isinstance(result, dict) else None
+        return {"success": True, "task": task}
+    except Exception as exc:  # noqa: BLE001
+        return _mutate_error(exc, "complete task failed")
+
+
+@router.post("/journal")
+def log_journal(payload: dict | None = Body(default=None)):
+    payload = payload if isinstance(payload, dict) else {}
+    description = str(payload.get("description") or "").strip()
+    if not description:
+        return {"success": False, "error": "description is required"}
+    entry_type = str(payload.get("type") or "observation").strip() or "observation"
+    body: dict = {"type": entry_type[:60], "description": description[:4000], "status": "completed"}
+    if payload.get("plantId"):
+        body["plantId"] = str(payload.get("plantId"))
+    try:
+        result = _send_json("POST", "/api/actions", body)
+        _invalidate_cache()
+        return {"success": True, "action": (result or {}).get("data") if isinstance(result, dict) else None}
+    except Exception as exc:  # noqa: BLE001
+        return _mutate_error(exc, "journal entry failed")
+
+
+def _ai_settings() -> tuple[dict, dict]:
+    resp = _send_json("GET", "/api/settings", timeout=12.0)
+    data = resp if isinstance(resp, dict) else {}
+    settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+    return settings, data
+
+
+def _ai_payload(*, include_models: bool) -> dict:
+    settings, raw = _ai_settings()
+    provider = str(settings.get("aiProvider") or "lm-studio")
+    job_models = settings.get("jobModels") if isinstance(settings.get("jobModels"), dict) else {}
+    provider_key = {
+        "lm-studio": "lmStudio",
+        "openrouter": "openRouter",
+        "openai": "openai",
+        "gemini": "gemini",
+        "groq": "groq",
+        "anthropic": "anthropic",
+        "grok": "grok",
+        "openclaw": "openclaw",
+        "hermes": "hermes",
+        "custom": "custom",
+    }.get(provider, provider)
+    provider_config = settings.get(provider_key) if isinstance(settings.get(provider_key), dict) else {}
+    effective = raw.get("effectiveVisionModel") if isinstance(raw.get("effectiveVisionModel"), dict) else {}
+    out: dict = {
+        "success": True,
+        "provider": provider,
+        "providerLabel": str(provider_config.get("displayName") or provider.replace("-", " ").title()),
+        "current": {
+            "visionModel": str(job_models.get("visionModel") or ""),
+            "chatModel": str(job_models.get("chatModel") or ""),
+            "agentModel": str(job_models.get("agentModel") or ""),
+            "providerModel": str(provider_config.get("model") or ""),
+        },
+        "effectiveVisionModel": {
+            "model": str(effective.get("model") or ""),
+            "source": str(effective.get("source") or "none"),
+        },
+        "providerHealth": settings.get("providerHealth") if isinstance(settings.get("providerHealth"), dict) else {},
+    }
+    if include_models:
+        models: list[dict] = []
+        models_message = ""
+        models_success = False
+        try:
+            models_resp = _send_json("POST", "/api/settings", {"action": "get_models", "provider": provider}, timeout=20.0)
+            if isinstance(models_resp, dict):
+                models_success = bool(models_resp.get("success"))
+                models_message = str(models_resp.get("message") or "")
+                raw_models = models_resp.get("models")
+                if isinstance(raw_models, list):
+                    for entry in raw_models:
+                        if not isinstance(entry, dict):
+                            continue
+                        mid = str(entry.get("id") or "").strip()
+                        if not mid or mid.lower().startswith("text-embedding"):
+                            continue
+                        caps = [str(c) for c in (entry.get("capabilities") or []) if isinstance(c, str)]
+                        models.append({"id": mid, "name": str(entry.get("name") or mid), "capabilities": caps})
+        except Exception as exc:  # noqa: BLE001
+            models_message = str(getattr(exc, "reason", None) or exc)[:160]
+        # Make sure the currently effective model is selectable even if the
+        # provider probe omits it (e.g. env-pinned LM Studio model).
+        effective_id = str(effective.get("model") or "")
+        seen = {m["id"] for m in models}
+        if effective_id and effective_id not in seen:
+            models.insert(0, {"id": effective_id, "name": effective_id, "capabilities": ["vision"]})
+        out["models"] = models
+        out["modelsSuccess"] = models_success
+        out["modelsMessage"] = models_message
+    return out
+
+
+@router.get("/ai/models")
+def ai_models():
+    try:
+        return _ai_payload(include_models=True)
+    except Exception as exc:  # noqa: BLE001
+        return _mutate_error(exc, "could not load AI models")
+
+
+@router.post("/ai/models")
+def set_ai_model(payload: dict | None = Body(default=None)):
+    payload = payload if isinstance(payload, dict) else {}
+    updates: dict = {}
+    for field in ("visionModel", "chatModel"):
+        if field in payload:
+            value = payload.get(field)
+            if value is None:
+                value = ""
+            if not isinstance(value, str):
+                return {"success": False, "error": field + " must be a string"}
+            value = value.strip()
+            if len(value) > 200:
+                return {"success": False, "error": field + " is too long"}
+            updates[field] = value
+    if not updates:
+        return {"success": False, "error": "nothing to update — send visionModel and/or chatModel"}
+    try:
+        settings, _raw = _ai_settings()
+        current = settings.get("jobModels") if isinstance(settings.get("jobModels"), dict) else {}
+        config = {
+            "chatModel": str(current.get("chatModel") or ""),
+            "visionModel": str(current.get("visionModel") or ""),
+            "agentModel": str(current.get("agentModel") or ""),
+        }
+        config.update(updates)
+        result = _send_json("POST", "/api/settings", {"action": "update_job_models", "config": config}, timeout=15.0)
+        if not isinstance(result, dict) or not result.get("success"):
+            msg = result.get("error") if isinstance(result, dict) else "model update failed"
+            return {"success": False, "error": str(msg or "model update failed")[:200]}
+        effective = result.get("effectiveVisionModel") if isinstance(result.get("effectiveVisionModel"), dict) else {}
+        return {
+            "success": True,
+            "provider": str(settings.get("aiProvider") or "lm-studio"),
+            "jobModels": result.get("jobModels") if isinstance(result.get("jobModels"), dict) else config,
+            "effectiveVisionModel": {
+                "model": str(effective.get("model") or ""),
+                "source": str(effective.get("source") or "none"),
+            },
+            "message": str(result.get("message") or "Model updated"),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _mutate_error(exc, "model update failed")
+
+
+@router.get("/overview")
+def overview():
+    with _lock:
+        data = _cache["data"]
+        at = _cache["at"]
+    fresh = data is not None and (time.time() - at) < _CACHE_TTL_S
+    if not fresh:
+        if data is None:
+            # Cold cache: do one bounded synchronous fetch so the first paint
+            # has real data (max ~7 s per call, all calls in parallel).
+            _refresh_worker()
+            with _lock:
+                data = _cache["data"]
+        else:
+            _start_refresh()
+    return {
+        **(data or {"success": True, "reachable": False, "errors": ["no data yet"]}),
+        "cached": fresh,
+        "refreshing": bool(_cache.get("refreshing")),
+        "cacheAgeSeconds": round(max(0.0, time.time() - (_cache.get("at") or time.time())), 1),
+    }

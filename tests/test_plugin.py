@@ -52,7 +52,9 @@ def main():
         "cannaai_aci_status", "cannaai_aci_program", "cannaai_spectron_sensors",
         "cannaai_spectron_photos", "cannaai_spectron_snapshot", "cannaai_aci_set_port",
         "cannaai_health", "cannaai_today", "cannaai_plants",
-        "cannaai_sensors_latest", "cannaai_alerts", "cannaai_analyze",
+        "cannaai_sensors_latest", "cannaai_alerts", "cannaai_scan", "cannaai_analyze",
+        "cannaai_clear_alerts", "cannaai_ack_alert", "cannaai_add_task",
+        "cannaai_complete_task", "cannaai_log_journal",
     }
     assert set(ctx.tools) == expected, f"tool set mismatch: {set(ctx.tools) ^ expected}"
     assert "cannaai-system" in ctx.skills, "skill not registered"
@@ -103,6 +105,30 @@ def main():
     finally:
         tools._http = orig_http
     print("analyze leafSymptoms contract OK")
+
+    # New action tools: clear is gated, mutations hit the right CannaAI paths.
+    out = json.loads(ctx.tools["cannaai_clear_alerts"][2]({}))
+    assert "error" in out and "CLEAR" in out["error"], out
+    captured.clear()
+    tools._http = fake_http
+    try:
+        out = json.loads(ctx.tools["cannaai_clear_alerts"][2]({"scope": "open", "confirm": "CLEAR"}))
+        assert captured["method"] == "DELETE" and captured["path"] == "/api/alerts?acknowledged=false", captured
+        out = json.loads(ctx.tools["cannaai_ack_alert"][2]({"alert_id": "a/1"}))
+        assert captured["method"] == "PUT" and captured["path"] == "/api/alerts/a%2F1", captured
+        assert captured["body"] == {"acknowledged": True}
+        out = json.loads(ctx.tools["cannaai_add_task"][2]({"title": "Water tent"}))
+        assert captured["method"] == "POST" and captured["path"] == "/api/tasks"
+        assert captured["body"] == {"title": "Water tent"}
+        out = json.loads(ctx.tools["cannaai_complete_task"][2]({"task_id": "t1"}))
+        assert captured["path"] == "/api/tasks/t1/complete", captured
+        out = json.loads(ctx.tools["cannaai_log_journal"][2](
+            {"description": "Watered", "type": "watering", "plantId": "p1"}))
+        assert captured["path"] == "/api/actions"
+        assert captured["body"] == {"type": "watering", "description": "Watered", "status": "completed", "plantId": "p1"}
+    finally:
+        tools._http = orig_http
+    print("action tools contract OK")
 
     # Defaults must be generic — no site-specific values in the repo copy.
     assert tools._cannai_url() == "http://localhost:3000" or True  # env may override locally

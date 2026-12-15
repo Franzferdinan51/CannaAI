@@ -27,7 +27,13 @@ Infinity controllers + Spectron camera — the eyes and hands) and the
 - App state: `cannaai_today` for the day overview, `cannaai_plants` for
   plant records and growth stages, `cannaai_alerts` for raised alerts,
   `cannaai_health` when the app itself is in question.
-- Diagnosis: `cannaai_analyze` on a photo. A score-0 result carrying an
+- One-step scan: `cannaai_scan` takes a fresh Spectron still NOW, runs
+  CannaAI's vision analysis on it (with current tent temp/RH), attaches
+  the photo and result to the plant, and returns the full report (1–6
+  min). Pass `plantName` (or `plantId`) to target a plant and `camera`
+  (`main` top view default, `sub` under-canopy). If the user asks to
+  "scan the plant/tent" or "take a photo and analyze it", use this.
+- Diagnosis of an existing photo: `cannaai_analyze` on a photo. A score-0 result carrying an
   "Unstructured AI response" issue means the model's reply could not be
   parsed — that is a parser event, NOT a plant verdict. Say so plainly
   and fall back to reading the photo yourself.

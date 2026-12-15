@@ -34,8 +34,20 @@ _TOOLS = [
      "Latest stored sensor readings"),
     ("cannaai_alerts", "CANNAI_ALERTS", "cannaai_alerts",
      "CannaAI alerts"),
+    ("cannaai_scan", "CANNAI_SCAN", "cannaai_scan",
+     "Fresh Spectron photo + CannaAI analysis, full report"),
     ("cannaai_analyze", "CANNAI_ANALYZE", "cannaai_analyze",
      "Vision-analyze a plant photo with CannaAI"),
+    ("cannaai_clear_alerts", "CANNAI_CLEAR_ALERTS", "cannaai_clear_alerts",
+     "Clear CannaAI alerts (gated: confirm='CLEAR')"),
+    ("cannaai_ack_alert", "CANNAI_ACK_ALERT", "cannaai_ack_alert",
+     "Acknowledge one CannaAI alert"),
+    ("cannaai_add_task", "CANNAI_ADD_TASK", "cannaai_add_task",
+     "Add a task to CannaAI's task list"),
+    ("cannaai_complete_task", "CANNAI_COMPLETE_TASK", "cannaai_complete_task",
+     "Complete a CannaAI task"),
+    ("cannaai_log_journal", "CANNAI_LOG_JOURNAL", "cannaai_log_journal",
+     "Add a growth journal entry"),
 ]
 
 

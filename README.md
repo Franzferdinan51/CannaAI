@@ -11,8 +11,12 @@ for each other and run together in production:
 - **CannaAI half** — [CannaAI](https://github.com/Franzferdinan51/CannaAI):
   the grow assistant app over its HTTP API — health, today's grow
   overview, plants, stored sensors, alerts, and vision photo analysis.
+- **Hermes Desktop pane** (`desktop/plugin.js` + `dashboard/plugin_api.py`):
+  the dark botanical CannaAI tab in Hermes Desktop — live tent climate,
+  plant health, alerts, tasks, care journal, model switcher, and a
+  one-click plant scan that hands the full report to the Hermes agent.
 
-## Tools
+## Tools (18)
 
 | Tool | What |
 |---|---|
@@ -27,10 +31,40 @@ for each other and run together in production:
 | `cannaai_plants` | Plant records |
 | `cannaai_sensors_latest` | Latest stored sensor readings |
 | `cannaai_alerts` | Raised alerts |
-| `cannaai_analyze` | Vision analysis of a plant photo |
+| `cannaai_scan` | **Fresh Spectron photo → CannaAI vision analysis → full report to the agent** (1–6 min) |
+| `cannaai_analyze` | Vision analysis of an existing/uploaded plant photo |
+| `cannaai_clear_alerts` | Clear open/all alerts — **gated, confirm='CLEAR'** |
+| `cannaai_ack_alert` | Acknowledge an alert (stops it alerting in the pane) |
+| `cannaai_add_task` | Add a grow task |
+| `cannaai_complete_task` | Mark a grow task complete |
+| `cannaai_log_journal` | Log a watering / feeding / observation entry |
 
-Reads are free. The one control write is gated because it changes real
-grow equipment — see the bundled skill for the operating rules.
+Reads are free. The one equipment control write is gated because it
+changes real grow hardware — see the bundled skill for the operating
+rules.
+
+`cannaai_scan` is the one-step scan: it takes a fresh on-demand Spectron
+still (canopy `main` or under-canopy `sub`), pulls the target plant and
+live tent temp/RH, runs CannaAI vision analysis with the currently
+selected model, attaches the photo to the plant, saves the analysis, and
+returns the full structured report (plus a saved JSON report path).
+
+## Hermes Desktop pane
+
+The pane (`desktop/plugin.js`) proxies through `dashboard/plugin_api.py`
+and includes:
+
+- Status-bar chip, sidebar badge, command palette entries, and native
+  critical-alert notifications (acknowledged/muted alerts don't notify).
+- **Overview** — climate sparklines, plant cards with photos, alert
+  acknowledge/mute, tasks, grow journal, WebUI deep links.
+- **Health** — plant health scores, environment targets vs last 24h,
+  recent analyses, care journal, open alerts.
+- **Model picker** — header dropdown and Options → AI model to switch
+  the plant analysis model (vision) or chat model; backed by CannaAI
+  `/api/settings` (`update_job_models` / `get_models`).
+- **In-pane scan** — pick a plant and camera, trigger a scan, watch
+  progress, and read the full health report without leaving Hermes.
 
 ## Install
 
@@ -38,12 +72,15 @@ Prerequisites: the ACI tools installed (see the ACI-CannaAI-System
 repo) and a running CannaAI backend.
 
 ```sh
+# Python half (tools + dashboard backend)
 hermes plugins install https://github.com/Franzferdinan51/CannaAI/tree/hermes-plugin --enable
 ```
 
-or copy this directory to `~/.hermes/plugins/cannaai-system/` and run
-`hermes plugins enable cannaai-system`. Restart Hermes (or start a new
-session) so the tools register.
+Or copy the Python files to `~/.hermes/plugins/cannaai-system/` and
+`desktop/plugin.js` to `~/.hermes/desktop-plugins/cannaai-system/plugin.js`,
+copy `local_config.example.json` to `local_config.json` and edit the URLs,
+then run `hermes plugins enable cannaai-system`. Restart Hermes (or start a
+new session) so the tools register; the desktop pane hot-reloads.
 
 ## Configuration
 

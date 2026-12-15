@@ -33,6 +33,7 @@ import os
 import shutil
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -352,6 +353,317 @@ def cannaai_alerts(args, **kwargs) -> str:
     return _http_tool("/api/alerts", timeout=30)
 
 
+def _mcp_call(tool_name: str, arguments: dict | None = None, timeout: int = 330):
+    """Call one ACI MCP tool over stdio. Returns (structured, text, error)."""
+    server = _aci_mcp_server()
+    if server is None:
+        return None, "", "the ACI MCP server (mcp/server.py) was not found. Set ACI_MCP_SERVER or aci_mcp_server in local_config.json."
+    proc = subprocess.Popen(
+        ["/usr/bin/python3", str(server)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        def send(obj):
+            proc.stdin.write(json.dumps(obj) + "\n")
+            proc.stdin.flush()
+
+        def read_msg():
+            line = proc.stdout.readline()
+            return json.loads(line) if line else None
+
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+              "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                         "clientInfo": {"name": "hermes-cannaai-system", "version": "1.0.0"}}})
+        read_msg()
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+              "params": {"name": tool_name, "arguments": arguments or {}}})
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            msg = ex.submit(read_msg).result(timeout=timeout)
+        if not msg:
+            return None, "", f"{tool_name} MCP server closed the stream"
+        result = msg.get("result") or {}
+        texts = [c.get("text", "") for c in result.get("content", []) if isinstance(c, dict) and c.get("type") == "text"]
+        text = "\n".join(texts)
+        if result.get("isError"):
+            return None, text, text or f"{tool_name} failed"
+        structured = result.get("structuredContent")
+        return structured if isinstance(structured, dict) else None, text, None
+    except Exception as e:
+        return None, "", f"{tool_name} failed: {type(e).__name__}: {e}"
+    finally:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+
+
+def _spectron_snapshot_structured():
+    """Run the on-demand Spectron snapshot and return (structured, text, error)."""
+    # The rig boots an ephemeral Android emulator; allow up to ~5.5 minutes.
+    return _mcp_call("spectron_snapshot", {}, timeout=340)
+
+
+def _extract_snapshot_path(structured: dict | None, text: str, camera: str) -> str | None:
+    if isinstance(structured, dict):
+        shot = structured.get("snapshot") if isinstance(structured.get("snapshot"), dict) else {}
+        for key in (camera, "main", "sub"):
+            item = shot.get(key)
+            if isinstance(item, dict) and item.get("path"):
+                return str(item["path"])
+    # Fallback: parse the human text lines ("main: /path (...)").
+    prefix = camera + ":"
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith(prefix):
+            rest = stripped[len(prefix):].strip()
+            path = rest.split(" (", 1)[0].strip()
+            if path:
+                return path
+    return None
+
+
+def _find_plant(args: dict) -> tuple[dict | None, list[dict]]:
+    status, data = _http("GET", "/api/plants", timeout=30)
+    plants: list[dict] = []
+    if status and status < 400 and isinstance(data, dict):
+        payload = data.get("data") if isinstance(data.get("data"), dict) else data
+        raw = payload.get("plants") if isinstance(payload, dict) else None
+        if not isinstance(raw, list) and isinstance(data.get("data"), list):
+            raw = data.get("data")
+        if isinstance(raw, list):
+            plants = [p for p in raw if isinstance(p, dict)]
+    active = [p for p in plants if p.get("isActive", p.get("active", True)) is not False]
+    wanted_id = str(args.get("plantId") or "").strip()
+    wanted_name = str(args.get("plantName") or "").strip().lower()
+    match = None
+    if wanted_id:
+        match = next((p for p in plants if str(p.get("id")) == wanted_id), None)
+    elif wanted_name:
+        match = next((p for p in plants if str(p.get("name") or "").strip().lower() == wanted_name), None)
+        if match is None:
+            match = next((p for p in plants if wanted_name in str(p.get("name") or "").strip().lower()), None)
+    if match is None and not wanted_id and not wanted_name and len(active) == 1:
+        match = active[0]
+    return match, active
+
+
+def _latest_environment() -> tuple[float | None, float | None]:
+    status, data = _http("GET", "/api/sensors/data/latest", timeout=30)
+    if not status or status >= 400 or not isinstance(data, dict):
+        return None, None
+    payload = data.get("data") if isinstance(data.get("data"), dict) else {}
+    for sensor in payload.values():
+        if not isinstance(sensor, dict):
+            continue
+        d = sensor.get("data") if isinstance(sensor.get("data"), dict) else {}
+        temp = d.get("temperature", sensor.get("reading"))
+        hum = d.get("humidity")
+        if isinstance(temp, (int, float)) or isinstance(hum, (int, float)):
+            return (float(temp) if isinstance(temp, (int, float)) else None,
+                    float(hum) if isinstance(hum, (int, float)) else None)
+    return None, None
+
+
+def _upload_plant_image(plant_id: str, image_path: Path, description: str) -> dict:
+    """Best-effort multipart upload of a captured still to a CannaAI plant."""
+    import uuid
+    boundary = "----hermescannaai" + uuid.uuid4().hex
+    mime = mimetypes.guess_type(image_path.name)[0] or "image/jpeg"
+    try:
+        raw = image_path.read_bytes()
+    except Exception as e:
+        return {"success": False, "error": f"could not read photo: {e}"}
+    parts: list[bytes] = []
+    def field(name: str, value: str):
+        parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").encode())
+    field("description", description[:500])
+    field("type", "overview")
+    field("isPrimary", "true")
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{image_path.name}\"\r\nContent-Type: {mime}\r\n\r\n").encode() + raw + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    body = b"".join(parts)
+    url = _cannai_url() + "/api/plants/" + urllib.parse.quote(plant_id, safe="") + "/images"
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "Accept": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            txt = resp.read().decode("utf-8", "replace")
+            try:
+                return json.loads(txt)
+            except Exception:
+                return {"success": True, "status": resp.status}
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        return {"success": False, "error": f"HTTP {e.code}: {detail}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)[:300]}
+
+
+def cannaai_scan(args, **kwargs) -> str:
+    """Take a fresh Spectron photo, analyze it in CannaAI, return the full report."""
+    camera = str(args.get("camera") or "main").strip().lower()
+    if camera not in ("main", "sub"):
+        return _err("camera must be 'main' or 'sub'")
+    structured, snap_text, snap_err = _spectron_snapshot_structured()
+    if snap_err:
+        return _err("Spectron snapshot failed: " + snap_err)
+    image_path_str = _extract_snapshot_path(structured, snap_text, camera)
+    if not image_path_str:
+        return _err("Spectron snapshot returned no " + camera + " photo path. Output: " + _clip(snap_text))
+    image_path = Path(image_path_str).expanduser()
+    if not image_path.exists():
+        return _err(f"snapshot photo missing on disk: {image_path}")
+
+    plant, active_plants = _find_plant(args)
+    temperature, humidity = _latest_environment()
+    if args.get("temperature") is not None:
+        temperature = args.get("temperature")
+    if args.get("humidity") is not None:
+        humidity = args.get("humidity")
+
+    mime = mimetypes.guess_type(image_path.name)[0] or "image/jpeg"
+    data_url = f"data:{mime};base64," + base64.b64encode(image_path.read_bytes()).decode()
+    body: dict = {
+        "plantImage": data_url,
+        "leafSymptoms": (args.get("leafSymptoms") or "").strip() or "No symptoms specified",
+        "observationScope": "single-plant" if plant else "multiple-plants",
+    }
+    if plant:
+        body["plantId"] = plant.get("id")
+        strain_val = plant.get("strain")
+        if isinstance(strain_val, dict):
+            strain_val = strain_val.get("name")
+        if strain_val:
+            body["strain"] = str(strain_val)
+        if plant.get("stage"):
+            body["growthStage"] = str(plant["stage"])
+    for key in ("strain", "growthStage", "medium", "additionalNotes", "model"):
+        if args.get(key):
+            val = args[key]
+            if isinstance(val, dict):
+                val = val.get("name")
+            if val:
+                body[key] = str(val)
+    if temperature is not None:
+        body["temperature"] = temperature
+    if humidity is not None:
+        body["humidity"] = humidity
+    if args.get("phLevel") is not None:
+        body["phLevel"] = args["phLevel"]
+    if args.get("urgency"):
+        body["urgency"] = args["urgency"]
+
+    status, data = _http("POST", "/api/analyze", body=body, timeout=420)
+    if status == 0:
+        return _err(f"CannaAI backend unreachable at {_cannai_url()} ({data})")
+    if status >= 400:
+        return _err(f"POST /api/analyze returned HTTP {status}: {_clip(str(data))}")
+
+    analysis = data.get("analysis") if isinstance(data, dict) and isinstance(data.get("analysis"), dict) else {}
+    meta = data.get("metadata") if isinstance(data, dict) and isinstance(data.get("metadata"), dict) else {}
+    provider_block = data.get("provider") if isinstance(data, dict) and isinstance(data.get("provider"), dict) else {}
+
+    # Best-effort: attach the fresh photo to the plant so it shows in CannaAI.
+    image_upload = {"skipped": True}
+    if plant and plant.get("id"):
+        image_upload = _upload_plant_image(
+            str(plant["id"]), image_path,
+            f"Spectron {camera} scan — {analysis.get('diagnosis') or 'plant analysis'}"[:400],
+        )
+
+    issues_out = []
+    for key in ("detectedIssues", "potentialIssues", "issues", "causes"):
+        val = analysis.get(key)
+        if isinstance(val, list):
+            for item in val:
+                if isinstance(item, dict):
+                    name = item.get("name") or item.get("issue") or item.get("title")
+                    if name and not str(name).strip().lower().startswith("healthy"):
+                        issues_out.append(str(name))
+                elif item and not str(item).strip().lower().startswith("healthy"):
+                    issues_out.append(str(item))
+            if issues_out:
+                break
+
+    summary = {
+        "diagnosis": analysis.get("diagnosis"),
+        "healthScore": analysis.get("healthScore"),
+        "severity": analysis.get("severity"),
+        "urgency": analysis.get("urgency"),
+        "confidence": analysis.get("confidence"),
+        "issues": issues_out[:12],
+        "model": meta.get("model"),
+        "provider": provider_block.get("used"),
+    }
+
+    plant_out = None
+    if plant:
+        strain_name = plant.get("strain")
+        if isinstance(strain_name, dict):
+            strain_name = strain_name.get("name")
+        plant_out = {
+            "id": plant.get("id"),
+            "name": plant.get("name"),
+            "strain": str(strain_name) if strain_name else None,
+            "stage": plant.get("stage"),
+        }
+
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+    scan_id = "scan-" + now.strftime("%Y%m%dT%H%M%SZ")
+    scan_dir = Path.home() / ".hermes" / "cache" / "cannaai-scans"
+    report_path = None
+    try:
+        scan_dir.mkdir(parents=True, exist_ok=True)
+        report_path = scan_dir / (scan_id + ".json")
+        report_path.write_text(json.dumps({
+            "scanId": scan_id,
+            "capturedAt": now.isoformat(),
+            "camera": camera,
+            "photo": {"path": str(image_path), "bytes": image_path.stat().st_size},
+            "plant": plant_out,
+            "environment": {"temperature": temperature, "humidity": humidity},
+            "summary": summary,
+            "fullResponse": data,
+        }, indent=2, default=str))
+    except Exception:
+        report_path = None
+
+    out = {
+        "success": True,
+        "scanId": scan_id,
+        "capturedAt": now.isoformat(),
+        "camera": camera,
+        "photo": {"mainPath": image_path_str, "path": str(image_path), "bytes": image_path.stat().st_size},
+        "plant": plant_out,
+        "activePlants": [{"id": p.get("id"), "name": p.get("name")} for p in active_plants],
+        "environment": {"temperature": temperature, "humidity": humidity},
+        "model": meta.get("model"),
+        "provider": provider_block.get("used"),
+        "summary": summary,
+        "report": analysis,
+        "fullReportPath": str(report_path) if report_path else None,
+        "photoAttachedToPlant": image_upload,
+        "analysisSavedInCannaAI": bool(plant),
+    }
+    # Full report to the agent — do not clip the parsed report. If the combined
+    # payload is enormous, the full JSON is also on disk at fullReportPath.
+    text = json.dumps(out, default=str, indent=1)
+    if len(text) > 60000:
+        out["report"] = {k: analysis.get(k) for k in list(analysis.keys())[:30]}
+        out["note"] = f"Full report JSON saved to {report_path} (payload exceeded 60k inline cap)."
+        text = json.dumps(out, default=str, indent=1)
+    return text
+
+
 def cannaai_analyze(args, **kwargs) -> str:
     image_path = (args.get("image_path") or "").strip()
     if not image_path:
@@ -392,6 +704,66 @@ def cannaai_analyze(args, **kwargs) -> str:
     if status >= 400:
         return _err(f"POST /api/analyze returned HTTP {status}: {_clip(str(data))}")
     return _clip(json.dumps(data, default=str)) if not isinstance(data, str) else _clip(data)
+
+
+def _mutate_tool(method: str, path: str, body: dict | None = None, timeout: int = 30) -> str:
+    status, data = _http(method, path, body=body, timeout=timeout)
+    if status == 0:
+        return _err(f"CannaAI backend unreachable at {_cannai_url()} ({data})")
+    if status >= 400:
+        return _err(f"{method} {path} returned HTTP {status}: {_clip(str(data))}")
+    return _clip(json.dumps(data, default=str)) if not isinstance(data, str) else _clip(data)
+
+
+def cannaai_clear_alerts(args, **kwargs) -> str:
+    if args.get("confirm") != "CLEAR":
+        return _err("cannaai_clear_alerts deletes alerts and requires confirm='CLEAR' — "
+                    "pass it only when the user explicitly asked to clear CannaAI alerts. "
+                    "Nothing was cleared.")
+    scope = "open" if str(args.get("scope") or "all").strip().lower() == "open" else "all"
+    path = "/api/alerts" + ("?acknowledged=false" if scope == "open" else "")
+    return _mutate_tool("DELETE", path)
+
+
+def cannaai_ack_alert(args, **kwargs) -> str:
+    alert_id = str(args.get("alert_id") or "").strip()
+    if not alert_id:
+        return _err("alert_id is required")
+    acknowledged = args.get("acknowledged", True)
+    if not isinstance(acknowledged, bool):
+        acknowledged = True
+    return _mutate_tool("PUT", "/api/alerts/" + urllib.parse.quote(alert_id, safe=""),
+                        {"acknowledged": acknowledged})
+
+
+def cannaai_add_task(args, **kwargs) -> str:
+    title = str(args.get("title") or "").strip()
+    if not title:
+        return _err("title is required")
+    body: dict = {"title": title[:200]}
+    for key in ("description", "type", "priority", "plantId"):
+        if args.get(key):
+            body[key] = str(args[key])[:200]
+    return _mutate_tool("POST", "/api/tasks", body)
+
+
+def cannaai_complete_task(args, **kwargs) -> str:
+    task_id = str(args.get("task_id") or "").strip()
+    if not task_id:
+        return _err("task_id is required")
+    body = {"notes": str(args["notes"])[:5000]} if args.get("notes") else {}
+    return _mutate_tool("POST", "/api/tasks/" + urllib.parse.quote(task_id, safe="") + "/complete", body)
+
+
+def cannaai_log_journal(args, **kwargs) -> str:
+    description = str(args.get("description") or "").strip()
+    if not description:
+        return _err("description is required")
+    entry_type = str(args.get("type") or "observation").strip() or "observation"
+    body: dict = {"type": entry_type[:60], "description": description[:4000], "status": "completed"}
+    if args.get("plantId"):
+        body["plantId"] = str(args.get("plantId"))
+    return _mutate_tool("POST", "/api/actions", body)
 
 
 # ---------------------------------------------------------------- schemas
@@ -473,6 +845,24 @@ CANNAI_ALERTS = {
     "parameters": {"type": "object", "properties": {}, "required": []},
 }
 
+CANNAI_SCAN = {
+    "name": "cannaai_scan",
+    "description": "One-step CannaAI plant scan: takes a FRESH on-demand photo with the Spectron tent camera, sends it to CannaAI's vision analysis (using the currently selected analysis model and live tent temp/RH), attaches the photo and result to the plant, and returns the FULL structured health report to you (diagnosis, health score, severity, confidence, detected issues, detailed report fields, recommendations, photo path, and a saved full-report JSON path). Takes about 1–6 minutes because the camera rig boots an emulator and the vision model runs. Use when the user asks to scan a plant, scan the tent, take a photo and analyze it, or run a CannaAI health check.",
+    "parameters": {"type": "object", "properties": {
+        "plantName": {"type": "string", "description": "Optional plant name to target (e.g. 'PK2-4'). Exact or partial match. If omitted and only one plant is active, that plant is used; otherwise the scan runs unattached and returns the active plant list."},
+        "plantId": {"type": "string", "description": "Optional CannaAI plant id to target (takes priority over plantName)."},
+        "camera": {"type": "string", "enum": ["main", "sub"], "description": "Spectron camera still to analyze: main (default, top/canopy view) or sub (under-canopy view)."},
+        "leafSymptoms": {"type": "string", "description": "Optional symptoms the grower reports. Defaults to 'No symptoms specified'."},
+        "additionalNotes": {"type": "string", "description": "Optional extra context for the analysis."},
+        "model": {"type": "string", "description": "Optional model id override. Normally omit — CannaAI uses the analysis model selected in CannaAI / the Hermes model picker."},
+        "urgency": {"type": "string", "enum": ["low", "medium", "high", "critical"], "description": "Optional urgency hint."},
+        "temperature": {"type": "number", "description": "Optional air temperature °F override; otherwise the latest CannaAI sensor reading is used."},
+        "humidity": {"type": "number", "description": "Optional relative humidity % override; otherwise the latest CannaAI sensor reading is used."},
+        "phLevel": {"type": "number", "description": "Optional pH reading."},
+        "medium": {"type": "string", "description": "Optional grow medium."},
+    }, "required": []},
+}
+
 CANNAI_ANALYZE = {
     "name": "cannaai_analyze",
     "description": "Run CannaAI's vision analysis on a plant photo stored on this machine. Returns the structured diagnosis (health score, issues, recommendations). Can take up to a few minutes. If the model returns near-valid JSON with small syntax defects, the app's repair pass salvages it; a score-0 result with an 'Unstructured AI response' issue means the response could not be parsed — report that plainly instead of treating 0 as a health score.",
@@ -490,8 +880,59 @@ CANNAI_ANALYZE = {
 }
 
 
+CANNAI_CLEAR_ALERTS = {
+    "name": "cannaai_clear_alerts",
+    "description": "Clear CannaAI alerts. DESTRUCTIVE: deletes alert rows (scope='open' clears only unacknowledged ones, scope='all' — the default — clears every alert). Requires confirm='CLEAR', passed only when the user explicitly asked to clear alerts.",
+    "parameters": {"type": "object", "properties": {
+        "scope": {"type": "string", "enum": ["all", "open"], "description": "Which alerts to clear (default all)."},
+        "confirm": {"type": "string", "description": "Must be exactly 'CLEAR'."},
+    }, "required": ["confirm"]},
+}
+
+CANNAI_ACK_ALERT = {
+    "name": "cannaai_ack_alert",
+    "description": "Acknowledge (or un-acknowledge) one CannaAI alert by id so it leaves the open-alert count.",
+    "parameters": {"type": "object", "properties": {
+        "alert_id": {"type": "string", "description": "Alert id."},
+        "acknowledged": {"type": "boolean", "description": "True to acknowledge (default), false to reopen."},
+    }, "required": ["alert_id"]},
+}
+
+CANNAI_ADD_TASK = {
+    "name": "cannaai_add_task",
+    "description": "Add a task to CannaAI's grow task list (e.g. 'Water the 3x3 tent').",
+    "parameters": {"type": "object", "properties": {
+        "title": {"type": "string", "description": "Task title."},
+        "description": {"type": "string", "description": "Optional notes."},
+        "type": {"type": "string", "description": "Optional task type (watering, feeding, maintenance, ...)."},
+        "priority": {"type": "string", "description": "Optional priority (low, medium, high, urgent)."},
+        "plantId": {"type": "string", "description": "Optional plant id to attach the task to."},
+    }, "required": ["title"]},
+}
+
+CANNAI_COMPLETE_TASK = {
+    "name": "cannaai_complete_task",
+    "description": "Mark a CannaAI grow task as completed by id.",
+    "parameters": {"type": "object", "properties": {
+        "task_id": {"type": "string", "description": "Task id."},
+        "notes": {"type": "string", "description": "Optional completion notes."},
+    }, "required": ["task_id"]},
+}
+
+CANNAI_LOG_JOURNAL = {
+    "name": "cannaai_log_journal",
+    "description": "Add a grow journal entry (watering, feeding, observation, defoliation, ...) to CannaAI's grow log.",
+    "parameters": {"type": "object", "properties": {
+        "description": {"type": "string", "description": "What happened / what was observed."},
+        "type": {"type": "string", "description": "Entry type: observation (default), watering, feeding, defoliation, transplant, training, harvest."},
+        "plantId": {"type": "string", "description": "Optional plant id; omit for the whole crop."},
+    }, "required": ["description"]},
+}
+
+
 def make_handlers():
     return (aci_status, aci_program, spectron_sensors, spectron_photos,
             spectron_snapshot, aci_set_port, cannaai_health, cannaai_today,
             cannaai_plants, cannaai_sensors_latest, cannaai_alerts,
-            cannaai_analyze)
+            cannaai_scan, cannaai_analyze, cannaai_clear_alerts, cannaai_ack_alert,
+            cannaai_add_task, cannaai_complete_task, cannaai_log_journal)
