@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { ensureSeedData } from '@/lib/seed-data';
 import { landAnalysisOnPlant } from '@/lib/analysis-landing';
+import { getLogger } from '@/lib/logger';
+
+const log = getLogger().child({ tag: '[PLANT-ANALYSES]' });
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -112,7 +116,13 @@ export async function POST(request: Request, { params }: Params) {
   const issues = cleanIssues(record.issues);
   const recommendations = cleanStringArray(record.recommendations);
 
-  const plant = await prisma.plant.findUnique({ where: { id }, select: { id: true } });
+  let plant: { id: string } | null;
+  try {
+    plant = await prisma.plant.findUnique({ where: { id }, select: { id: true } });
+  } catch (error) {
+    log.error('plant_analyses.lookup_failed', { plantId: id, error: error instanceof Error ? error.message : String(error) });
+    return NextResponse.json({ success: false, error: 'Failed to record analysis' }, { status: 500 });
+  }
   if (!plant) {
     return NextResponse.json({ success: false, error: 'Plant not found' }, { status: 404 });
   }
@@ -134,15 +144,21 @@ export async function POST(request: Request, { params }: Params) {
       ? (record.imageInfo as Record<string, unknown>)
       : undefined;
 
-  const analysis = await prisma.plantAnalysis.create({
-    data: {
-      plantId: id,
-      request: { source: 'hermes_agent_scan', provider, model, scanId },
-      result: analysisResult,
-      provider,
-      imageInfo
-    }
-  });
+  let analysis: { id: string };
+  try {
+    analysis = await prisma.plantAnalysis.create({
+      data: {
+        plantId: id,
+        request: { source: 'hermes_agent_scan', provider, model, scanId },
+        result: analysisResult as Prisma.InputJsonValue,
+        provider,
+        imageInfo: imageInfo as Prisma.InputJsonValue | undefined
+      }
+    });
+  } catch (error) {
+    log.error('plant_analyses.create_failed', { plantId: id, error: error instanceof Error ? error.message : String(error) });
+    return NextResponse.json({ success: false, error: 'Failed to record analysis' }, { status: 500 });
+  }
 
   // Land it on the plant-facing stores (guarded internally — never throws).
   await landAnalysisOnPlant({
