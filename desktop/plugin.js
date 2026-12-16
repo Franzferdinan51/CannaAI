@@ -1054,6 +1054,78 @@ function ConnectionEditor({ ctx }) {
   ] });
 }
 
+function DiagnosticsPanel({ ctx }) {
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  const [busy, setBusy] = useState(false);
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [showJson, setShowJson] = useState(false);
+  const run = useCallback(async () => {
+    setBusy(true); setErr(null);
+    try {
+      const res = await ctx.rest('/diagnostics', { timeoutMs: 15000 });
+      if (!alive.current) return;
+      if (!res || res.success === false) throw new Error((res && res.error) || 'diagnostics failed');
+      setData(res);
+    } catch (e) {
+      if (alive.current) setErr(e && e.message ? e.message : 'diagnostics failed');
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }, [ctx]);
+  const probeText = (p) => {
+    if (!p) return 'n/a';
+    const state = p.authRequired ? 'CannaAI rejected the credentials'
+      : (p.verified ? 'verified CannaAI' : (p.reachable ? 'answered, but not CannaAI' : 'nothing answered'));
+    return state + (p.status ? ' · HTTP ' + p.status : '') + (p.error ? ' · ' + p.error : '') + (p.note ? ' · ' + p.note : '');
+  };
+  const rows = data ? [
+    ['Plugin', (data.plugin && data.plugin.version) || '?'],
+    ['CannaAI URL', data.connection.cannaiUrl + '  (' + data.connection.source + ')'],
+    ['Probe now', probeText(data.probe)],
+    ['Snapshot', data.cache.hasData
+      ? (data.cache.reachable ? 'reachable' : 'unreachable') + ' · age ' + data.cache.ageSeconds + 's' +
+        (data.cache.stale ? ' · STALE' : '') + (data.cache.healthEndpoint === false ? ' · no /api/health' : '')
+      : 'no snapshot yet'],
+    ['Last scan', data.scan && data.scan.status
+      ? data.scan.status + (data.scan.jobId ? ' · ' + data.scan.jobId : '') +
+        (data.scan.durationSeconds != null ? ' · ' + data.scan.durationSeconds + 's' : '') +
+        (data.scan.error ? ' · ' + data.scan.error : '')
+      : 'none recorded'],
+    ['Pillow', data.pillow || 'not installed — analysis pack disabled'],
+    ['Log', data.log.path + ' · ' + data.log.bytes + ' B'],
+  ] : [];
+  return jsxs('div', { className: 'rounded-lg border border-(--ui-stroke-tertiary) p-2.5 space-y-2', children: [
+    jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+      jsxs('p', { className: 'flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary)', children: [
+        jsx(Glyph, { name: 'sliders', className: 'h-3.5 w-3.5' }), 'Diagnostics',
+      ] }),
+      jsxs('div', { className: 'flex items-center gap-1.5', children: [
+        data ? jsx('button', {
+          type: 'button',
+          onClick: () => setShowJson((v) => !v),
+          className: 'rounded-md px-2 py-1 text-[11px] font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-primary)',
+          children: showJson ? 'Hide JSON' : 'Show JSON',
+        }) : null,
+        jsx('button', {
+          type: 'button',
+          onClick: run,
+          disabled: busy,
+          className: 'rounded-md border border-(--ui-stroke-tertiary) px-2 py-1 text-[11px] font-medium disabled:opacity-50',
+          children: busy ? 'Checking…' : (data ? 'Re-run' : 'Run diagnostics'),
+        }),
+      ] }),
+    ] }),
+    err ? jsx('p', { className: 'text-[11px]', style: { color: 'var(--ui-danger, #f87171)' }, children: err }) : null,
+    rows.length ? jsx('dl', { className: 'grid grid-cols-[90px_1fr] gap-x-2 gap-y-1 text-[11px]', children: rows.flatMap(([k, v]) => [
+      jsx('dt', { key: k + '-k', className: 'text-(--ui-text-tertiary)', children: k }),
+      jsx('dd', { key: k + '-v', className: 'break-words text-(--ui-text-secondary)', children: v }),
+    ]) }) : jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Shows the effective address, a live probe, snapshot age, last scan and where the debug log lives.' }),
+    (showJson && data) ? jsx('pre', { className: 'max-h-64 overflow-auto rounded-md border border-(--ui-stroke-tertiary) p-2 text-[10px] leading-snug', children: JSON.stringify(data, null, 2) }) : null,
+  ] });
+}
+
 function OptionsPanel({ prefs, update, reset, alertTypes, modelState, ctx, onLoadModels, onSaveModel }) {
   const muted = prefs.mutedAlertTypes || [];
   const toggleMuted = (type) => {
@@ -1067,6 +1139,7 @@ function OptionsPanel({ prefs, update, reset, alertTypes, modelState, ctx, onLoa
     children: [
       modelState ? jsx(ModelPicker, { state: modelState, onLoad: onLoadModels, onSave: onSaveModel }) : null,
       ctx ? jsx(ConnectionEditor, { ctx }) : null,
+      ctx ? jsx(DiagnosticsPanel, { ctx }) : null,
       jsxs('div', { className: 'flex items-center justify-between px-1', children: [
         jsx('p', { className: 'flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary)', children: [
           jsx(Glyph, { name: 'sliders', className: 'h-3.5 w-3.5' }), 'Panel options',

@@ -40,6 +40,38 @@ _config_write_lock = threading.Lock()
 
 _REVENUE_CATEGORIES = {"revenue", "sale", "sales", "income"}
 
+# --------------------------------------------------------------- logging
+# A small rotating debug log next to the snapshot cache. Diagnostics questions
+# ("why isn't it updating?") should be answerable from this file, not from a
+# capture of the plugin host's stdout.
+_LOG_PATH = Path.home() / ".hermes" / "cache" / "cannaai-system-plugin.log"
+_LOG_MAX_BYTES = 512 * 1024
+_LOG_BACKUPS = 2
+
+
+def _setup_logging():
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    logger = logging.getLogger("hermes.cannaai_system")
+    if getattr(logger, "_cannaai_configured", False):
+        return logger
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    handler = None
+    try:
+        _LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(str(_LOG_PATH), maxBytes=_LOG_MAX_BYTES, backupCount=_LOG_BACKUPS)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    except Exception:  # noqa: BLE001 - a read-only home must not break the plugin
+        handler = logging.NullHandler()
+    logger.addHandler(handler)
+    logger._cannaai_configured = True  # type: ignore[attr-defined]
+    return logger
+
+
+_log = _setup_logging()
+
 
 def _config() -> dict:
     try:
@@ -631,6 +663,13 @@ def _refresh_worker() -> None:
             _cache["data"] = data
             _cache["at"] = time.time()
         _save_disk_cache(data)
+        if data.get("reachable"):
+            _log.info("refresh ok url=%s plants=%d alerts=%d health=%s", _cannai_url(),
+                      len(data.get("plants") or []), len(data.get("alerts") or []),
+                      data.get("healthEndpoint"))
+        else:
+            _log.warning("refresh unreachable url=%s errors=%s", _cannai_url(),
+                         "; ".join(data.get("errors") or [])[:300])
     except Exception as exc:  # noqa: BLE001
         with _lock:
             previous = _cache.get("data")
@@ -645,6 +684,7 @@ def _refresh_worker() -> None:
             "errors": [f"snapshot: {str(exc)[:160]}"],
             "fetchedAt": previous.get("fetchedAt") or datetime.now(timezone.utc).isoformat(),
         }
+        _log.warning("refresh failed url=%s error=%s", _cannai_url(), str(exc)[:300])
         with _lock:
             if int(_cache.get("generation") or 0) == generation and _cache.get("data") is None:
                 _cache["data"] = fallback
@@ -668,6 +708,69 @@ def _start_refresh() -> bool:
 @router.get("/ping")
 def ping():
     return {"success": True, "service": "cannaai-system", "url": _cannai_url()}
+
+
+@router.get("/diagnostics")
+def diagnostics():
+    """One-glance state for "why isn't it updating?" — no secrets, no writes."""
+    import platform
+    import sys
+
+    _load_scan_state_from_disk()
+    conn = _connection_state()
+    with _lock:
+        data = _cache["data"]
+        at = _cache["at"]
+        generation = int(_cache.get("generation") or 0)
+        refreshing = bool(_cache.get("refreshing"))
+    scan = _scan_public(dict(_scan_state)) if "_scan_public" in globals() else dict(_scan_state)
+    pillow = None
+    try:
+        import PIL  # noqa: F401
+        pillow = getattr(PIL, "__version__", "installed")
+    except Exception:  # noqa: BLE001
+        pillow = None
+    # An explicit live probe (2 s) so a stale "it's not answering" is never
+    # reported from memory alone. Skipped when the address is an env override
+    # that is empty, which cannot happen, or if the probe itself throws.
+    probe = None
+    try:
+        probe = _probe_cannai(conn["cannaiUrl"], timeout=2.0)
+    except Exception as exc:  # noqa: BLE001
+        probe = {"error": f"probe failed: {type(exc).__name__}: {exc}"}
+    log_info = {"path": str(_LOG_PATH), "bytes": _LOG_PATH.stat().st_size if _LOG_PATH.exists() else 0,
+                "maxBytes": _LOG_MAX_BYTES, "backups": _LOG_BACKUPS}
+    try:
+        version = None
+        yaml_path = Path(__file__).resolve().parent.parent / "plugin.yaml"
+        for line in yaml_path.read_text().splitlines():
+            if line.startswith("version:"):
+                version = line.split(":", 1)[1].strip()
+                break
+    except Exception:  # noqa: BLE001
+        version = None
+    return {
+        "success": True,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "plugin": {"version": version, "root": str(Path(__file__).resolve().parent.parent)},
+        "python": {"version": sys.version.split()[0], "executable": sys.executable, "platform": platform.platform()},
+        "pillow": pillow,
+        "connection": conn,
+        "probe": probe,
+        "cache": {
+            "hasData": data is not None,
+            "ageSeconds": round(time.time() - at, 1) if data is not None and at else None,
+            "stale": bool(data.get("stale")) if isinstance(data, dict) else None,
+            "reachable": bool(data.get("reachable")) if isinstance(data, dict) else None,
+            "healthEndpoint": data.get("healthEndpoint") if isinstance(data, dict) else None,
+            "refreshing": refreshing,
+            "generation": generation,
+            "errors": (data.get("errors") or [])[:10] if isinstance(data, dict) else [],
+        },
+        "scan": scan,
+        "log": log_info,
+        "config": {"path": conn.get("configPath"), "writable": conn.get("configWritable")},
+    }
 
 
 _CANNAI_URL_KEYS = ("cannai_url", "cannaai_url", "url")
@@ -865,6 +968,8 @@ def set_config(payload: dict | None = Body(default=None)):
     _invalidate_cache()
     state = _connection_state()
     probe = _probe_cannai(state["cannaiUrl"]) if url else None
+    _log.info("config saved url=%s source=%s probe=%s", state["cannaiUrl"], state["source"],
+              {k: probe.get(k) for k in ("reachable", "verified", "authRequired", "status")} if probe else None)
     if state["envOverride"]:
         message = "Saved. Overridden by CANNAAI_URL in the environment."
     elif not probe:
@@ -1430,6 +1535,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
         with _scan_lock:
             if _scan_state.get("jobId") not in (None, job_id):
                 return  # a newer job replaced this one
+            _log.info("scan done job=%s duration=%.1fs", job_id, time.time() - started)
             _scan_state.update({
                 "status": "done",
                 "scanning": False,
@@ -1444,6 +1550,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
         with _scan_lock:
             if _scan_state.get("jobId") not in (None, job_id):
                 return  # a newer job replaced this one
+            _log.error("scan failed job=%s error=%s", job_id, str(exc)[:300])
             _scan_state.update({
                 "status": "error",
                 "scanning": False,
@@ -1483,6 +1590,7 @@ def _run_scan_job(job_id: str, args: dict) -> None:
         with _scan_lock:
             if _scan_state.get("jobId") not in (None, job_id):
                 return  # a newer job replaced this one
+            _log.info("scan done job=%s duration=%.1fs", job_id, time.time() - started)
             _scan_state.update({
                 "status": "done",
                 "scanning": False,
@@ -1539,7 +1647,10 @@ def start_scan(payload: dict | None = Body(default=None)):
             "error": None,
         })
         _persist_scan_state(_scan_state)
-    target = _run_hermes_scan_job if _ai_mode_is_hermes() else _run_scan_job
+    hermes_mode = _ai_mode_is_hermes()
+    target = _run_hermes_scan_job if hermes_mode else _run_scan_job
+    _log.info("scan start job=%s camera=%s mode=%s plant=%s", job_id, camera,
+              "hermes" if hermes_mode else "cannaai", args.get("plantName") or "-")
     threading.Thread(target=target, args=(job_id, args), daemon=True, name="cannaai-scan").start()
     return {"success": True, "scanning": True, "jobId": job_id}
 
