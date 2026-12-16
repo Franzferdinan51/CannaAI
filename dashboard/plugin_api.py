@@ -1213,6 +1213,17 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                 plant_name = " + ".join(names)
         temperature, humidity = tools._latest_environment()
         analysis_pack = _analysis_pack_for(chosen, sub_path)
+        # Attach the fresh still to the plant as its primary photo — without
+        # this the pane's "Latest photo" card (CannaAI /api/grow/today picks a
+        # plant's isPrimary image first) stayed on the last CannaAI-model scan.
+        image_upload = {"skipped": True, "reason": "no plant matched this scan"}
+        if isinstance(plant, dict) and plant.get("id"):
+            try:
+                image_upload = tools._upload_plant_image(
+                    str(plant["id"]), Path(chosen),
+                    f"Spectron {camera} scan — {plant_name} — Hermes agent analysis pending")
+            except Exception as exc:  # noqa: BLE001 - the scan itself still succeeds
+                image_upload = {"success": False, "error": str(exc)[:200]}
         report = {
             "mode": "hermes-agent",
             "capturedAt": datetime.now(timezone.utc).isoformat(),
@@ -1225,6 +1236,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                       if isinstance(plant, dict) else None),
             "photos": {"main": main_path, "sub": sub_path, "chosen": chosen},
             "analysisPack": analysis_pack,
+            "imageUpload": image_upload,
             "environment": {"temperatureF": temperature, "humidity": humidity},
             "requested": {
                 "leafSymptoms": args.get("leafSymptoms") or "",
@@ -1247,6 +1259,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
             "plant": {"name": plant_name},
             "photo": {"main": main_path, "sub": sub_path, "chosen": chosen},
             "analysisPack": analysis_pack,
+            "imageUpload": image_upload,
             "environment": {"temperatureF": temperature, "humidity": humidity},
             "summary": {
                 "diagnosis": "Awaiting analysis by the active Hermes agent",
@@ -1269,6 +1282,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                 "error": None,
             })
             _persist_scan_state(_scan_state)
+        _invalidate_cache()
     except Exception as exc:  # noqa: BLE001
         with _scan_lock:
             _scan_state.update({
