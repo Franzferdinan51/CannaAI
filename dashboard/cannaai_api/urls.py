@@ -19,6 +19,7 @@ from fastapi import APIRouter, Body  # noqa: F401
 
 from . import core as _core  # noqa: F401
 from .core import *  # noqa: F401,F403 - move-only refactor keeps original call sites
+from . import core as _core
 
 _CANNAI_URL_KEYS = ("cannai_url", "cannaai_url", "url")
 
@@ -120,7 +121,7 @@ def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
     CannaAI (2xx on /api/health, or a 404 health on an older build followed by
     a 2xx/401 on a known CannaAI route)."""
     probe_url = base_url.rstrip("/") + "/api/health"
-    req = urllib.request.Request(probe_url, headers={"Accept": "application/json", **_auth_headers(probe_url)})
+    req = urllib.request.Request(probe_url, headers={"Accept": "application/json", **_core._auth_headers(probe_url)})
     opener = urllib.request.build_opener(_NoRedirect())
     try:
         with opener.open(req, timeout=timeout) as resp:
@@ -144,7 +145,7 @@ def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
         if code == 404:
             # An older CannaAI has no /api/health; any known route answering proves it.
             fallback_url = base_url.rstrip("/") + "/api/plants"
-            fb = urllib.request.Request(fallback_url, headers={"Accept": "application/json", **_auth_headers(fallback_url)})
+            fb = urllib.request.Request(fallback_url, headers={"Accept": "application/json", **_core._auth_headers(fallback_url)})
             try:
                 with opener.open(fb, timeout=timeout) as resp2:
                     return {"reachable": True, "verified": True, "status": resp2.status, "url": fallback_url,
@@ -169,7 +170,6 @@ def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
 __all__ = [
     "_CANNAI_URL_KEYS",
     "_NoRedirect",
-    "__all__",
     "_connection_state",
     "_env_cannai_url",
     "_normalize_cannai_url",

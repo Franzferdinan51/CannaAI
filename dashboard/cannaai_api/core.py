@@ -210,7 +210,6 @@ __all__ = [
     "_LOG_MAX_BYTES",
     "_LOG_PATH",
     "_REVENUE_CATEGORIES",
-    "__all__",
     "_auth_headers",
     "_cache",
     "_cannai_url",

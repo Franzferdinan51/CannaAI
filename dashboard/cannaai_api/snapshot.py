@@ -17,6 +17,8 @@ from pathlib import Path
 
 from .core import *  # noqa: F401,F403
 from .compact import *  # noqa: F401,F403
+from . import compact as _compact
+from . import core as _core
 
 def _fetch_snapshot() -> dict:
     calls = {
@@ -32,7 +34,7 @@ def _fetch_snapshot() -> dict:
     errors: list[str] = []
     results: dict = {}
     with ThreadPoolExecutor(max_workers=len(calls)) as pool:
-        futures = {name: pool.submit(_safe, lambda p=path: _get_json(p)) for name, path in calls.items()}
+        futures = {name: pool.submit(_core._safe, lambda p=path: _core._get_json(p)) for name, path in calls.items()}
         for name, fut in futures.items():
             value, error = fut.result()
             results[name] = value
@@ -48,14 +50,14 @@ def _fetch_snapshot() -> dict:
     providers = health.get("providers") if isinstance(health.get("providers"), dict) else {}
     memory = health.get("memory") if isinstance(health.get("memory"), dict) else {}
     cache = health.get("analyzeCache") if isinstance(health.get("analyzeCache"), dict) else {}
-    today = _compact_today(results.get("today"))
+    today = _compact._compact_today(results.get("today"))
     today_raw = results.get("today") if isinstance(results.get("today"), dict) else {}
     today_plants = ((today_raw.get("data") or {}).get("plants") if isinstance(today_raw.get("data"), dict) else None) or []
-    plants = [_compact_plant(p) for p in today_plants if isinstance(p, dict)] if today_plants else _compact_plants(results.get("plants"))
+    plants = [_compact._compact_plant(p) for p in today_plants if isinstance(p, dict)] if today_plants else _compact._compact_plants(results.get("plants"))
     return {
         "success": True,
-        "url": _cannai_url(),
-        "webUrl": _cannai_web_url(),
+        "url": _core._cannai_url(),
+        "webUrl": _core._cannai_web_url(),
         "fetchedAt": datetime.now(timezone.utc).isoformat(),
         "reachable": reachable,
         "healthEndpoint": health_ok,
@@ -84,16 +86,16 @@ def _fetch_snapshot() -> dict:
         },
         "today": today,
         "plants": plants,
-        "sensors": _compact_sensors(results.get("sensors")),
-        "alerts": _compact_alerts(results.get("alerts")),
-        "controllers": _compact_controllers(results.get("controllers")),
-        "finances": _compact_finances(results.get("costs"), results.get("harvest")),
+        "sensors": _compact._compact_sensors(results.get("sensors")),
+        "alerts": _compact._compact_alerts(results.get("alerts")),
+        "controllers": _compact._compact_controllers(results.get("controllers")),
+        "finances": _compact._compact_finances(results.get("costs"), results.get("harvest")),
     }
 
 
 def _refresh_worker() -> None:
-    with _lock:
-        generation = int(_cache.get("generation") or 0)
+    with _core._lock:
+        generation = int(_core._cache.get("generation") or 0)
     try:
         data = _fetch_snapshot()
         has_payload = bool(data.get("today") or data.get("plants") or data.get("alerts") or data.get("sensors"))
@@ -101,24 +103,24 @@ def _refresh_worker() -> None:
             # Total outage: raise so the fallback below serves the last good
             # snapshot from disk with stale=true instead of an empty shell.
             raise RuntimeError("; ".join(data.get("errors") or ["CannaAI unreachable"])[:160])
-        with _lock:
-            if int(_cache.get("generation") or 0) != generation:
+        with _core._lock:
+            if int(_core._cache.get("generation") or 0) != generation:
                 return  # invalidated mid-flight: this snapshot predates the change
-            _cache["data"] = data
-            _cache["at"] = time.time()
-        _save_disk_cache(data)
+            _core._cache["data"] = data
+            _core._cache["at"] = time.time()
+        _core._save_disk_cache(data)
         if data.get("reachable"):
-            _log.info("refresh ok url=%s plants=%d alerts=%d health=%s", _cannai_url(),
+            _core._log.info("refresh ok url=%s plants=%d alerts=%d health=%s", _core._cannai_url(),
                       len(data.get("plants") or []), len(data.get("alerts") or []),
                       data.get("healthEndpoint"))
         else:
-            _log.warning("refresh unreachable url=%s errors=%s", _cannai_url(),
+            _core._log.warning("refresh unreachable url=%s errors=%s", _core._cannai_url(),
                          "; ".join(data.get("errors") or [])[:300])
     except Exception as exc:  # noqa: BLE001
-        with _lock:
-            previous = _cache.get("data")
+        with _core._lock:
+            previous = _core._cache.get("data")
         if not isinstance(previous, dict):
-            previous = _load_disk_cache() or {}
+            previous = _core._load_disk_cache() or {}
         fallback = {
             **previous,
             "success": True,
@@ -128,21 +130,21 @@ def _refresh_worker() -> None:
             "errors": [f"snapshot: {str(exc)[:160]}"],
             "fetchedAt": previous.get("fetchedAt") or datetime.now(timezone.utc).isoformat(),
         }
-        _log.warning("refresh failed url=%s error=%s", _cannai_url(), str(exc)[:300])
-        with _lock:
-            if int(_cache.get("generation") or 0) == generation and _cache.get("data") is None:
-                _cache["data"] = fallback
-                _cache["at"] = time.time()
+        _core._log.warning("refresh failed url=%s error=%s", _core._cannai_url(), str(exc)[:300])
+        with _core._lock:
+            if int(_core._cache.get("generation") or 0) == generation and _core._cache.get("data") is None:
+                _core._cache["data"] = fallback
+                _core._cache["at"] = time.time()
     finally:
-        with _lock:
-            _cache["refreshing"] = False
+        with _core._lock:
+            _core._cache["refreshing"] = False
 
 
 def _start_refresh() -> bool:
-    with _lock:
-        if _cache["refreshing"]:
+    with _core._lock:
+        if _core._cache["refreshing"]:
             return False
-        _cache["refreshing"] = True
+        _core._cache["refreshing"] = True
     threading.Thread(target=_refresh_worker, daemon=True, name="cannaai-overview-refresh").start()
     return True
 
@@ -150,7 +152,6 @@ def _start_refresh() -> bool:
 # ------------------------------------------------------------------- routes
 
 __all__ = [
-    "__all__",
     "_fetch_snapshot",
     "_refresh_worker",
     "_start_refresh",

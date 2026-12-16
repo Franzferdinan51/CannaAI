@@ -57,7 +57,7 @@ def test_refresh_failure_is_written_to_the_log(api, monkeypatch):
     logger.addHandler(handler)
     try:
         monkeypatch.setattr(api.snapshot, "_fetch_snapshot", lambda: (_ for _ in ()).throw(RuntimeError("cannaai down")))
-        monkeypatch.setattr(api.snapshot, "_load_disk_cache", lambda: None, raising=False)
+        monkeypatch.setattr(api.core, "_load_disk_cache", lambda: None, raising=False)
         with api.core._lock:
             api.core._cache.update({"data": None, "at": 0.0, "refreshing": False, "generation": 0, "syncing": False})
         api.snapshot._refresh_worker()
@@ -80,7 +80,7 @@ def test_successful_refresh_logs_reachability(api, monkeypatch):
                "healthEndpoint": True}
     try:
         monkeypatch.setattr(api.snapshot, "_fetch_snapshot", lambda: payload)
-        monkeypatch.setattr(api.snapshot, "_save_disk_cache", lambda data: None)
+        monkeypatch.setattr(api.core, "_save_disk_cache", lambda data: None)
         with api.core._lock:
             api.core._cache.update({"data": None, "at": 0.0, "refreshing": False, "generation": 0, "syncing": False})
         api.snapshot._refresh_worker()

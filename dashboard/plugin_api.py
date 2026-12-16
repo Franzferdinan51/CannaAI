@@ -41,6 +41,10 @@ if _PARTS_PACKAGE not in sys.modules:
     _package = types.ModuleType(_PARTS_PACKAGE)
     _package.__path__ = [str(_API_DIR)]
     _package.__package__ = _PARTS_PACKAGE
+    # __file__ inside the dashboard dir: hermes' api_module_names() only claims a
+    # module whose origin is under the plugin's dashboard, so without this the
+    # package itself survived a remount while its leaves were swapped.
+    _package.__file__ = str(_API_DIR / "__init__.py")
     sys.modules[_PARTS_PACKAGE] = _package
 
 

@@ -19,6 +19,9 @@ from fastapi import APIRouter, Body
 
 from .core import *  # noqa: F401,F403
 from . import core as _core
+from . import routes_scan as _routes_scan
+from . import urls as _urls
+from . import core as _core
 from . import urls as _urls
 from .urls import *  # noqa: F401,F403
 from .routes_scan import *  # noqa: F401,F403
@@ -27,7 +30,7 @@ router = APIRouter()
 
 @router.get("/ping")
 def ping():
-    return {"success": True, "service": "cannaai-system", "url": _cannai_url()}
+    return {"success": True, "service": "cannaai-system", "url": _core._cannai_url()}
 
 
 @router.get("/diagnostics")
@@ -36,14 +39,14 @@ def diagnostics():
     import platform
     import sys
 
-    _load_scan_state_from_disk()
+    _routes_scan._load_scan_state_from_disk()
     conn = _urls._connection_state()
-    with _lock:
-        data = _cache["data"]
-        at = _cache["at"]
-        generation = int(_cache.get("generation") or 0)
-        refreshing = bool(_cache.get("refreshing"))
-    scan = _scan_public(dict(_scan_state)) if "_scan_public" in globals() else dict(_scan_state)
+    with _core._lock:
+        data = _core._cache["data"]
+        at = _core._cache["at"]
+        generation = int(_core._cache.get("generation") or 0)
+        refreshing = bool(_core._cache.get("refreshing"))
+    scan = _routes_scan._scan_public(dict(_routes_scan._scan_state)) if "_scan_public" in globals() else dict(_routes_scan._scan_state)
     pillow = None
     try:
         import PIL  # noqa: F401
@@ -58,8 +61,8 @@ def diagnostics():
         probe = _urls._probe_cannai(conn["cannaiUrl"], timeout=2.0)
     except Exception as exc:  # noqa: BLE001
         probe = {"error": f"probe failed: {type(exc).__name__}: {exc}"}
-    log_info = {"path": str(_LOG_PATH), "bytes": _LOG_PATH.stat().st_size if _LOG_PATH.exists() else 0,
-                "maxBytes": _LOG_MAX_BYTES, "backups": _LOG_BACKUPS}
+    log_info = {"path": str(_core._LOG_PATH), "bytes": _core._LOG_PATH.stat().st_size if _core._LOG_PATH.exists() else 0,
+                "maxBytes": _core._LOG_MAX_BYTES, "backups": _core._LOG_BACKUPS}
     try:
         version = None
         yaml_path = _core._PLUGIN_ROOT / "plugin.yaml"
@@ -96,7 +99,7 @@ def diagnostics():
 @router.get("/config")
 def get_config():
     """Connection settings for the Options panel (CannaAI address + its source)."""
-    return {"success": True, "connection": _connection_state()}
+    return {"success": True, "connection": _urls._connection_state()}
 
 
 @router.post("/config")
@@ -109,7 +112,7 @@ def set_config(payload: dict | None = Body(default=None)):
     payload = payload if isinstance(payload, dict) else {}
     if "cannaiUrl" not in payload:
         return {"success": False, "error": "nothing to update — send cannaiUrl"}
-    url, err = _normalize_cannai_url(str(payload.get("cannaiUrl") or ""))
+    url, err = _urls._normalize_cannai_url(str(payload.get("cannaiUrl") or ""))
     if err:
         return {"success": False, "error": err}
     with _core._config_write_lock:
@@ -127,7 +130,7 @@ def set_config(payload: dict | None = Body(default=None)):
                 return {"success": False, "error": "local_config.json is not a JSON object — repair or remove it (it was not overwritten)"}
         else:
             cfg = {}
-        for key in _CANNAI_URL_KEYS:
+        for key in _urls._CANNAI_URL_KEYS:
             cfg.pop(key, None)
         if url:
             cfg["cannai_url"] = url
@@ -155,7 +158,7 @@ def set_config(payload: dict | None = Body(default=None)):
     _core._invalidate_cache()
     state = _urls._connection_state()
     probe = _urls._probe_cannai(state["cannaiUrl"]) if url else None
-    _log.info("config saved url=%s source=%s probe=%s", state["cannaiUrl"], state["source"],
+    _core._log.info("config saved url=%s source=%s probe=%s", state["cannaiUrl"], state["source"],
               {k: probe.get(k) for k in ("reachable", "verified", "authRequired", "status")} if probe else None)
     if state["envOverride"]:
         message = "Saved. Overridden by CANNAAI_URL in the environment."
@@ -172,7 +175,6 @@ def set_config(payload: dict | None = Body(default=None)):
     return {"success": True, "connection": state, "probe": probe, "message": message}
 
 __all__ = [
-    "__all__",
     "diagnostics",
     "get_config",
     "ping",

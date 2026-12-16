@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -9,10 +10,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_contract_script_passes():
+def test_contract_script_passes(tmp_path):
+    # Throwaway HOME: the script exercises save/refresh paths that would
+    # otherwise write the live plugin's cache and config files.
+    env = {**os.environ, "HOME": str(tmp_path)}
+    env.pop("CANNAAI_URL", None)
+    env.pop("CANNAI_URL", None)
     proc = subprocess.run(
         [sys.executable, str(ROOT / "tests" / "test_plugin.py")],
-        cwd=str(ROOT), capture_output=True, text=True, timeout=300,
+        cwd=str(ROOT), capture_output=True, text=True, timeout=300, env=env,
     )
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
     assert "ALL PASS" in proc.stdout, proc.stdout[-2000:]

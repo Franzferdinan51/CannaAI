@@ -21,6 +21,9 @@ from . import core as _core  # noqa: F401
 from .core import *  # noqa: F401,F403
 from .snapshot import *  # noqa: F401,F403
 from .routes_actions import *  # noqa: F401,F403
+from . import core as _core
+from . import routes_actions as _routes_actions
+from . import snapshot as _snapshot
 
 router = APIRouter()
 
@@ -29,6 +32,12 @@ _scan_lock = threading.Lock()
 _scan_state: dict = {"jobId": None, "status": "idle", "scanning": False}
 _scan_tools_mod = None
 _scan_tools_mod_lock = threading.Lock()
+
+
+def _host_module_name() -> str:
+    """'hermes_dashboard_plugin_cannaai_system' from our own '<that>__parts.routes_scan'."""
+    package = __package__ or __name__
+    return package.split("__parts", 1)[0]
 
 
 def _load_scan_tools():
@@ -40,12 +49,17 @@ def _load_scan_tools():
         if _scan_tools_mod is not None:
             return _scan_tools_mod
         import importlib.util
+        import sys as _sys
         root = _core._PLUGIN_ROOT
         tools_path = root / "tools.py"
         spec = importlib.util.spec_from_file_location("hermes_cannaai_scan_tools", tools_path)
         if spec is None or spec.loader is None:
             raise RuntimeError(f"cannot load tools.py at {tools_path}")
         mod = importlib.util.module_from_spec(spec)
+        # Register before exec so a re-entrant import sees the same module and the
+        # load is not repeated per scan (tools.py lives outside dashboard/, so the
+        # plugin remount does not swap it — a tools-only edit still needs a restart).
+        _sys.modules.setdefault("hermes_cannaai_scan_tools", mod)
         spec.loader.exec_module(mod)
         _scan_tools_mod = mod
         return mod
@@ -64,12 +78,17 @@ def _load_analysis_pack():
         if _analysis_pack_mod is not None:
             return _analysis_pack_mod
         import importlib.util
+        import sys as _sys
 
         module_path = _core._PLUGIN_ROOT / "dashboard" / "analysis_pack.py"
-        spec = importlib.util.spec_from_file_location("hermes_cannaai_analysis_pack", module_path)
+        # Named under the dashboard module's own prefix (and it lives in dashboard/)
+        # so Hermes' plugin remount pops it together with the rest of the API.
+        pack_name = _host_module_name() + "__analysis_pack"
+        spec = importlib.util.spec_from_file_location(pack_name, module_path)
         if spec is None or spec.loader is None:
             raise RuntimeError(f"cannot load analysis_pack.py at {module_path}")
         mod = importlib.util.module_from_spec(spec)
+        _sys.modules.setdefault(pack_name, mod)
         spec.loader.exec_module(mod)
         _analysis_pack_mod = mod
         return mod
@@ -106,7 +125,7 @@ def _analysis_pack_for(chosen: str, sub_path: str | None) -> dict:
 
 def _persist_scan_state(state: dict) -> None:
     try:
-        _write_private_json(_SCAN_STATE_PATH, state)
+        _core._write_private_json(_SCAN_STATE_PATH, state)
     except Exception:
         pass
 
@@ -171,12 +190,12 @@ def _write_scan_report(job_id: str, report: dict) -> Path | None:
             trimmed["analysisPack"] = pack
             trimmed["truncated"] = f"report was {size} bytes; tiles trimmed to fit {_REPORT_MAX_BYTES}"
             payload = trimmed
-            _log.warning("scan report trimmed job=%s bytes=%d", job_id, size)
+            _core._log.warning("scan report trimmed job=%s bytes=%d", job_id, size)
         _pcore = _core
         _pcore._write_private_json(report_path, payload)
         return report_path
     except Exception as exc:  # noqa: BLE001 - a report write must never fail the scan
-        _log.warning("scan report write failed job=%s error=%s", job_id, str(exc)[:200])
+        _core._log.warning("scan report write failed job=%s error=%s", job_id, str(exc)[:200])
         return None
 
 
@@ -247,7 +266,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
             reason = str(analysis_pack.get("reason") or "")
             if "Pillow" in reason and not _pillow_warned:
                 _pillow_warned = True
-                _log.warning("analysis pack unavailable: %s — install it with: pip install pillow "
+                _core._log.warning("analysis pack unavailable: %s — install it with: pip install pillow "
                              "(the scan still works; vision gets the plain photo only)", reason)
         # Attach the fresh still to the plant as its primary photo — without
         # this the pane's "Latest photo" card (CannaAI /api/grow/today picks a
@@ -311,7 +330,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
         with _scan_lock:
             if _scan_state.get("jobId") not in (None, job_id):
                 return  # a newer job replaced this one
-            _log.info("scan done job=%s duration=%.1fs", job_id, time.time() - started)
+            _core._log.info("scan done job=%s duration=%.1fs", job_id, time.time() - started)
             _scan_state.update({
                 "status": "done",
                 "scanning": False,
@@ -321,12 +340,12 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                 "error": None,
             })
             _persist_scan_state(_scan_state)
-        _invalidate_cache()
+        _core._invalidate_cache()
     except Exception as exc:  # noqa: BLE001
         with _scan_lock:
             if _scan_state.get("jobId") not in (None, job_id):
                 return  # a newer job replaced this one
-            _log.error("scan failed job=%s error=%s", job_id, str(exc)[:300])
+            _core._log.error("scan failed job=%s error=%s", job_id, str(exc)[:300])
             _scan_state.update({
                 "status": "error",
                 "scanning": False,
@@ -366,7 +385,7 @@ def _run_scan_job(job_id: str, args: dict) -> None:
         with _scan_lock:
             if _scan_state.get("jobId") not in (None, job_id):
                 return  # a newer job replaced this one
-            _log.info("scan done job=%s duration=%.1fs", job_id, time.time() - started)
+            _core._log.info("scan done job=%s duration=%.1fs", job_id, time.time() - started)
             _scan_state.update({
                 "status": "done",
                 "scanning": False,
@@ -376,7 +395,7 @@ def _run_scan_job(job_id: str, args: dict) -> None:
                 "error": None,
             })
             _persist_scan_state(_scan_state)
-        _invalidate_cache()
+        _core._invalidate_cache()
     except Exception as exc:  # noqa: BLE001
         with _scan_lock:
             if _scan_state.get("jobId") not in (None, job_id):
@@ -423,9 +442,9 @@ def start_scan(payload: dict | None = Body(default=None)):
             "error": None,
         })
         _persist_scan_state(_scan_state)
-    hermes_mode = _ai_mode_is_hermes()
+    hermes_mode = _routes_actions._ai_mode_is_hermes()
     target = _run_hermes_scan_job if hermes_mode else _run_scan_job
-    _log.info("scan start job=%s camera=%s mode=%s plant=%s", job_id, camera,
+    _core._log.info("scan start job=%s camera=%s mode=%s plant=%s", job_id, camera,
               "hermes" if hermes_mode else "cannaai", args.get("plantName") or "-")
     threading.Thread(target=target, args=(job_id, args), daemon=True, name="cannaai-scan").start()
     return {"success": True, "scanning": True, "jobId": job_id}
@@ -447,46 +466,45 @@ def scan_status():
 
 @router.get("/overview")
 def overview():
-    with _lock:
-        data = _cache["data"]
-        at = _cache["at"]
-    fresh = data is not None and (time.time() - at) < _CACHE_TTL_S
+    with _core._lock:
+        data = _core._cache["data"]
+        at = _core._cache["at"]
+    fresh = data is not None and (time.time() - at) < _core._CACHE_TTL_S
     if not fresh:
         if data is None:
             # Cold cache: ONE request performs the bounded synchronous fetch so
             # the first paint has real data; concurrent first-paint requests wait
             # for that one instead of each launching their own eight calls.
-            with _lock:
-                owner = not _cache.get("syncing")
+            with _core._lock:
+                owner = not _core._cache.get("syncing")
                 if owner:
-                    _cache["syncing"] = True
+                    _core._cache["syncing"] = True
             if owner:
                 try:
-                    _refresh_worker()
+                    _snapshot._refresh_worker()
                 finally:
-                    with _lock:
-                        _cache["syncing"] = False
+                    with _core._lock:
+                        _core._cache["syncing"] = False
             else:
-                deadline = time.time() + _HTTP_TIMEOUT_S + 1.0
+                deadline = time.time() + _core._HTTP_TIMEOUT_S + 1.0
                 while time.time() < deadline:
-                    with _lock:
-                        if _cache["data"] is not None:
+                    with _core._lock:
+                        if _core._cache["data"] is not None:
                             break
                     time.sleep(0.05)
-            with _lock:
-                data = _cache["data"]
+            with _core._lock:
+                data = _core._cache["data"]
         else:
-            _start_refresh()
+            _snapshot._start_refresh()
     return {
         **(data or {"success": True, "reachable": False, "errors": ["no data yet"]}),
         "cached": fresh,
-        "refreshing": bool(_cache.get("refreshing")),
-        "cacheAgeSeconds": round(max(0.0, time.time() - (_cache.get("at") or time.time())), 1),
+        "refreshing": bool(_core._cache.get("refreshing")),
+        "cacheAgeSeconds": round(max(0.0, time.time() - (_core._cache.get("at") or time.time())), 1),
     }
 
 __all__ = [
     "_SCAN_STATE_PATH",
-    "__all__",
     "_analysis_pack_for",
     "_analysis_pack_mod",
     "_analysis_pack_mod_lock",

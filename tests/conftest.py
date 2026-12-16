@@ -43,3 +43,16 @@ def tools_mod():
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     return load_module("cannaai_tools_under_test", ROOT / "tools.py")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_plugin_state(api, tmp_path_factory, monkeypatch):
+    """Never let a test touch the live plugin's cache / scan-state files.
+
+    The suite once overwrote ~/.hermes/cache/cannaai-system-last-snapshot.json
+    with a stubbed payload, so every test run is now pinned to a throwaway dir.
+    """
+    state = tmp_path_factory.mktemp("plugin-state")
+    monkeypatch.setattr(api.core, "_DISK_CACHE_PATH", state / "last-snapshot.json")
+    monkeypatch.setattr(api.routes_scan, "_SCAN_STATE_PATH", state / "latest-scan-job.json")
+    yield

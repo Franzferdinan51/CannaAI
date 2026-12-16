@@ -19,6 +19,7 @@ from fastapi import APIRouter, Body
 
 from .core import *  # noqa: F401,F403
 from .compact import *  # noqa: F401,F403
+from . import core as _core
 
 router = APIRouter()
 
@@ -59,9 +60,9 @@ def clear_alerts(payload: dict | None = Body(default=None)):
         params.append("acknowledged=false")
     path = "/api/alerts" + ("?" + "&".join(params) if params else "")
     try:
-        body = _send_json("DELETE", path)
+        body = _core._send_json("DELETE", path)
         deleted = body.get("deleted", body.get("cleared", 0)) if isinstance(body, dict) else 0
-        _invalidate_cache()
+        _core._invalidate_cache()
         return {"success": True, "deleted": deleted if isinstance(deleted, int) else 0, "scope": scope}
     except Exception as exc:  # noqa: BLE001
         return {**_mutate_error(exc, "clear failed"), "deleted": 0, "scope": scope}
@@ -74,8 +75,8 @@ def acknowledge_alert(alert_id: str, payload: dict | None = Body(default=None)):
     if not isinstance(acknowledged, bool):
         acknowledged = True
     try:
-        body = _send_json("PUT", "/api/alerts/" + urllib.parse.quote(alert_id, safe=""), {"acknowledged": acknowledged})
-        _invalidate_cache()
+        body = _core._send_json("PUT", "/api/alerts/" + urllib.parse.quote(alert_id, safe=""), {"acknowledged": acknowledged})
+        _core._invalidate_cache()
         return {"success": True, "acknowledged": acknowledged, "alert": (body or {}).get("data") if isinstance(body, dict) else None}
     except Exception as exc:  # noqa: BLE001
         return _mutate_error(exc, "acknowledge failed")
@@ -84,8 +85,8 @@ def acknowledge_alert(alert_id: str, payload: dict | None = Body(default=None)):
 @router.delete("/alerts/{alert_id}")
 def delete_alert(alert_id: str):
     try:
-        _send_json("DELETE", "/api/alerts/" + urllib.parse.quote(alert_id, safe=""))
-        _invalidate_cache()
+        _core._send_json("DELETE", "/api/alerts/" + urllib.parse.quote(alert_id, safe=""))
+        _core._invalidate_cache()
         return {"success": True, "deleted": alert_id}
     except Exception as exc:  # noqa: BLE001
         return _mutate_error(exc, "delete failed")
@@ -102,8 +103,8 @@ def create_task(payload: dict | None = Body(default=None)):
         if payload.get(field):
             body[field] = str(payload.get(field))[:200]
     try:
-        result = _send_json("POST", "/api/tasks", body)
-        _invalidate_cache()
+        result = _core._send_json("POST", "/api/tasks", body)
+        _core._invalidate_cache()
         task = (result or {}).get("data") if isinstance(result, dict) else None
         return {"success": True, "task": task}
     except Exception as exc:  # noqa: BLE001
@@ -115,8 +116,8 @@ def complete_task(task_id: str, payload: dict | None = Body(default=None)):
     payload = payload if isinstance(payload, dict) else {}
     body = {"notes": str(payload.get("notes"))[:5000]} if payload.get("notes") else {}
     try:
-        result = _send_json("POST", "/api/tasks/" + urllib.parse.quote(task_id, safe="") + "/complete", body)
-        _invalidate_cache()
+        result = _core._send_json("POST", "/api/tasks/" + urllib.parse.quote(task_id, safe="") + "/complete", body)
+        _core._invalidate_cache()
         task = (result or {}).get("data") if isinstance(result, dict) else None
         return {"success": True, "task": task}
     except Exception as exc:  # noqa: BLE001
@@ -134,8 +135,8 @@ def log_journal(payload: dict | None = Body(default=None)):
     if payload.get("plantId"):
         body["plantId"] = str(payload.get("plantId"))
     try:
-        result = _send_json("POST", "/api/actions", body)
-        _invalidate_cache()
+        result = _core._send_json("POST", "/api/actions", body)
+        _core._invalidate_cache()
         return {"success": True, "action": (result or {}).get("data") if isinstance(result, dict) else None}
     except Exception as exc:  # noqa: BLE001
         return _mutate_error(exc, "journal entry failed")
@@ -166,7 +167,7 @@ def _set_ai_mode(mode: str) -> None:
 
 
 def _ai_settings() -> tuple[dict, dict]:
-    resp = _send_json("GET", "/api/settings", timeout=12.0)
+    resp = _core._send_json("GET", "/api/settings", timeout=12.0)
     data = resp if isinstance(resp, dict) else {}
     settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
     return settings, data
@@ -211,7 +212,7 @@ def _ai_payload(*, include_models: bool) -> dict:
         models_message = ""
         models_success = False
         try:
-            models_resp = _send_json("POST", "/api/settings", {"action": "get_models", "provider": provider}, timeout=20.0)
+            models_resp = _core._send_json("POST", "/api/settings", {"action": "get_models", "provider": provider}, timeout=20.0)
             if isinstance(models_resp, dict):
                 models_success = bool(models_resp.get("success"))
                 models_message = str(models_resp.get("message") or "")
@@ -300,7 +301,7 @@ def set_ai_model(payload: dict | None = Body(default=None)):
             "agentModel": str(current.get("agentModel") or ""),
         }
         config.update(updates)
-        result = _send_json("POST", "/api/settings", {"action": "update_job_models", "config": config}, timeout=15.0)
+        result = _core._send_json("POST", "/api/settings", {"action": "update_job_models", "config": config}, timeout=15.0)
         if not isinstance(result, dict) or not result.get("success"):
             msg = result.get("error") if isinstance(result, dict) else "model update failed"
             return {"success": False, "error": str(msg or "model update failed")[:200]}
@@ -327,7 +328,6 @@ __all__ = [
     "HERMES_MODEL_ID",
     "HERMES_MODEL_LABEL",
     "_AI_MODE_PATH",
-    "__all__",
     "_ai_mode_is_hermes",
     "_ai_payload",
     "_ai_settings",

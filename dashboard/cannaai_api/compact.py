@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .core import *  # noqa: F401,F403 - move-only refactor keeps original call sites
+from . import core as _core
 
 def _image_url(url) -> str:
     value = str(url or "")
@@ -23,7 +24,7 @@ def _image_url(url) -> str:
         return ""
     if value.startswith("http://") or value.startswith("https://") or value.startswith("data:"):
         return value
-    return _cannai_url() + (value if value.startswith("/") else "/" + value)
+    return _core._cannai_url() + (value if value.startswith("/") else "/" + value)
 
 
 def _compact_image(image) -> dict:
@@ -345,7 +346,7 @@ def _compact_finances(costs_raw, harvest_raw) -> dict:
             "occurredAt": occurred,
             "note": (r.get("note") or "")[:200] or None,
         })
-        if category.lower() in _REVENUE_CATEGORIES:
+        if category.lower() in _core._REVENUE_CATEGORIES:
             revenue += amount
         else:
             expenses += amount
@@ -404,7 +405,6 @@ def _compact_finances(costs_raw, harvest_raw) -> dict:
     }
 
 __all__ = [
-    "__all__",
     "_compact_alerts",
     "_compact_controllers",
     "_compact_finances",
