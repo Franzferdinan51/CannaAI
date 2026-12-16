@@ -234,13 +234,18 @@ def main():
 
     # Defaults must be generic — no site-specific values in the repo copy.
     _saved = {k: os.environ.pop(k) for k in ("CANNAAI_URL", "CANNAI_URL") if k in os.environ}
+    _saved_local = tools._local_config
+    _saved_core_cfg = _api.core._config
     try:
-        _tmp_cfg = _api.core._CONFIG_PATH
-        _api.core._CONFIG_PATH = _tmp_cfg.parent / "__no_such_config__.json"
+        # Stub both halves' config readers: an installed copy legitimately has a
+        # local_config.json with this site's address, and the repo copy must not.
+        tools._local_config = lambda: {}
+        _api.core._config = lambda: {}
         assert tools._cannai_url() == "http://127.0.0.1:3000", tools._cannai_url()
         assert _api.core._cannai_url() == "http://127.0.0.1:3000", _api.core._cannai_url()
     finally:
-        _api.core._CONFIG_PATH = _tmp_cfg
+        tools._local_config = _saved_local
+        _api.core._config = _saved_core_cfg
         os.environ.update(_saved)
     print("ALL PASS")
 
