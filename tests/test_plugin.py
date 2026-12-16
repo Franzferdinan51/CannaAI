@@ -54,7 +54,7 @@ def main():
         "cannaai_health", "cannaai_today", "cannaai_plants",
         "cannaai_sensors_latest", "cannaai_alerts", "cannaai_scan", "cannaai_analyze",
         "cannaai_clear_alerts", "cannaai_ack_alert", "cannaai_add_task",
-        "cannaai_complete_task", "cannaai_log_journal",
+        "cannaai_complete_task", "cannaai_log_journal", "cannaai_record_verdict",
     }
     assert set(ctx.tools) == expected, f"tool set mismatch: {set(ctx.tools) ^ expected}"
     assert "cannaai-system" in ctx.skills, "skill not registered"
@@ -126,6 +126,26 @@ def main():
             {"description": "Watered", "type": "watering", "plantId": "p1"}))
         assert captured["path"] == "/api/actions"
         assert captured["body"] == {"type": "watering", "description": "Watered", "status": "completed", "plantId": "p1"}
+
+        # Verdict write-back: validation, path encoding, confidence normalisation.
+        out = json.loads(ctx.tools["cannaai_record_verdict"][2]({}))
+        assert "error" in out and "plant_id" in out["error"], out
+        out = json.loads(ctx.tools["cannaai_record_verdict"][2]({"plant_id": "p1"}))
+        assert "error" in out, out
+        out = json.loads(ctx.tools["cannaai_record_verdict"][2]({"plant_id": "p1", "health_score": 140}))
+        assert "error" in out and "0 and 100" in out["error"], out
+        out = json.loads(ctx.tools["cannaai_record_verdict"][2]({"plant_id": "p1", "confidence": "abc", "health_score": 50}))
+        assert "error" in out, out
+        out = json.loads(ctx.tools["cannaai_record_verdict"][2]({
+            "plant_id": "p/1", "health_score": 85, "diagnosis": "Healthy early flower",
+            "urgency": "NONE", "confidence": 70, "issues": ["High VPD"],
+            "recommendations": "Raise RH to 50%", "scan_id": "scan-1", "model": "m"}))
+        assert captured["method"] == "POST" and captured["path"] == "/api/plants/p%2F1/analyses", captured
+        assert captured["body"]["provider"] == "hermes-agent", captured["body"]
+        assert captured["body"]["confidence"] == 0.7, captured["body"]
+        assert captured["body"]["urgency"] == "none", captured["body"]
+        assert captured["body"]["recommendations"] == ["Raise RH to 50%"], captured["body"]
+        assert captured["body"]["scanId"] == "scan-1" and captured["body"]["issues"] == ["High VPD"], captured["body"]
     finally:
         tools._http = orig_http
     print("action tools contract OK")

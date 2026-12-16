@@ -884,6 +884,58 @@ def cannaai_log_journal(args, **kwargs) -> str:
     return _mutate_tool("POST", "/api/actions", body)
 
 
+def cannaai_record_verdict(args, **kwargs) -> str:
+    """Record an external agent's plant assessment on CannaAI's timeline.
+
+    POST /api/plants/<id>/analyses — the write half the Hermes-agent scan was
+    missing: without it the plant's newest analysis stayed the last LM Studio
+    run and /api/grow/today never showed the agent's reading.
+    """
+    plant_id = str(args.get("plant_id") or "").strip()
+    if not plant_id:
+        return _err("plant_id is required — call cannaai_plants to get the plant's id")
+    diagnosis = str(args.get("diagnosis") or "").strip()
+    score_raw = args.get("health_score")
+    score = None
+    if score_raw is not None and score_raw != "":
+        try:
+            score = float(score_raw)
+        except (TypeError, ValueError):
+            return _err("health_score must be a number between 0 and 100")
+        if not 0 <= score <= 100:
+            return _err("health_score must be between 0 and 100")
+    if not diagnosis and score is None:
+        return _err("give a diagnosis and/or a health_score (0-100) so the record is useful")
+    body: dict = {"provider": "hermes-agent"}
+    if diagnosis:
+        body["diagnosis"] = diagnosis[:8000]
+    if score is not None:
+        body["healthScore"] = score
+    urgency = str(args.get("urgency") or "").strip().lower()
+    if urgency:
+        body["urgency"] = urgency[:20]
+    conf_raw = args.get("confidence")
+    if conf_raw is not None and conf_raw != "":
+        try:
+            conf = float(conf_raw)
+        except (TypeError, ValueError):
+            return _err("confidence must be a number (0-1 or 0-100)")
+        body["confidence"] = conf if conf <= 1 else conf / 100.0
+    issues = args.get("issues")
+    if isinstance(issues, list):
+        body["issues"] = [i if isinstance(i, (str, dict)) else str(i) for i in issues][:50]
+    recs = args.get("recommendations")
+    if isinstance(recs, str) and recs.strip():
+        recs = [recs.strip()]
+    if isinstance(recs, list):
+        body["recommendations"] = [str(r)[:2000] for r in recs][:25]
+    if args.get("scan_id"):
+        body["scanId"] = str(args.get("scan_id"))[:120]
+    if args.get("model"):
+        body["model"] = str(args.get("model"))[:120]
+    return _mutate_tool("POST", "/api/plants/" + urllib.parse.quote(plant_id, safe="") + "/analyses", body)
+
+
 # ---------------------------------------------------------------- schemas
 
 _MATCH = {"type": "string", "description": "Controller name/code substring, e.g. 'tent'. Omit to target the first controller."}
@@ -1049,9 +1101,27 @@ CANNAI_LOG_JOURNAL = {
 }
 
 
+CANNAI_RECORD_VERDICT = {
+    "name": "cannaai_record_verdict",
+    "description": "Record your own visual assessment of a plant on CannaAI's timeline (POST /api/plants/<id>/analyses). Call this after a Hermes-mode scan so the plant's newest analysis, health trend and /api/grow/today show your reading instead of the last local-LLM run. Writes one analysis record; does not change alerts or equipment.",
+    "parameters": {"type": "object", "properties": {
+        "plant_id": {"type": "string", "description": "Target plant id (cannaai_plants lists ids)."},
+        "health_score": {"type": "number", "description": "Overall health 0-100."},
+        "diagnosis": {"type": "string", "description": "Your grower-style verdict: health, visible issues, bud development, limitations."},
+        "urgency": {"type": "string", "description": "none, low, moderate, high or critical."},
+        "confidence": {"type": "number", "description": "Confidence 0-1 (or 0-100); a photo-only read is often 0.6-0.8."},
+        "issues": {"type": "array", "items": {"type": "string"}, "description": "Short issue strings or {type, name, severity, description} objects."},
+        "recommendations": {"type": "array", "items": {"type": "string"}, "description": "What to do next."},
+        "scan_id": {"type": "string", "description": "The Hermes scan job id this verdict belongs to."},
+        "model": {"type": "string", "description": "Model that produced the assessment."},
+    }, "required": ["plant_id"]},
+}
+
+
 def make_handlers():
     return (aci_status, aci_program, spectron_sensors, spectron_photos,
             spectron_snapshot, aci_set_port, cannaai_health, cannaai_today,
             cannaai_plants, cannaai_sensors_latest, cannaai_alerts,
             cannaai_scan, cannaai_analyze, cannaai_clear_alerts, cannaai_ack_alert,
-            cannaai_add_task, cannaai_complete_task, cannaai_log_journal)
+            cannaai_add_task, cannaai_complete_task, cannaai_log_journal,
+            cannaai_record_verdict)

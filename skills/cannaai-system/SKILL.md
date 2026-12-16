@@ -77,3 +77,14 @@ Infinity controllers + Spectron camera — the eyes and hands) and the
   several deficiencies), never a flat call from color alone.
 - Never invent a reading. If a sensor is offline or a chamber reports
   no probe data, say exactly that.
+
+## Recording your verdict after a Hermes-mode scan
+
+A Hermes-mode scan uploads the photo but CannaAI does not know your reading until
+you record it. After you reply with the assessment, call:
+
+    cannaai_record_verdict(plant_id, health_score, diagnosis, urgency, confidence, issues, recommendations, scan_id)
+
+It POSTs to `/api/plants/<id>/analyses` and lands the result on the plant timeline,
+health trend and `/api/grow/today` (provider `hermes-agent`). Needs a CannaAI build
+with that route (404 means older build — say so rather than retrying blindly).

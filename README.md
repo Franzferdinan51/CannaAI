@@ -38,6 +38,7 @@ for each other and run together in production:
 | `cannaai_add_task` | Add a grow task |
 | `cannaai_complete_task` | Mark a grow task complete |
 | `cannaai_log_journal` | Log a watering / feeding / observation entry |
+| `cannaai_record_verdict` | Record your own assessment on a plant's analysis timeline (`POST /api/plants/<id>/analyses`) |
 
 Reads are free. The one equipment control write is gated because it
 changes real grow hardware — see the bundled skill for the operating

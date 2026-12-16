@@ -1898,6 +1898,9 @@ function Page({ ctx, mounted }) {
         (result.imageUpload && result.imageUpload.success === false) ? 'Note: the fresh photo could not be attached to the plant record in CannaAI (' + (result.imageUpload.error || 'unknown error') + ') — say so if the grower expects the plant gallery to update.' : null,
         result.fullReportPath ? 'Scan context JSON: ' + result.fullReportPath : null,
         'Reply in chat with a detailed grower-style assessment: health verdict, visible issues, bud development for the stage, pest/disease signs, and what to watch. State limitations when the photo cannot show something.',
+        (result.plant && result.plant.id)
+          ? 'After your assessment, record it on the plant so CannaAI\'s timeline and health trend show this reading: call cannaai_record_verdict with plant_id "' + result.plant.id + '", health_score (0-100), diagnosis (your verdict), urgency, confidence, issues, recommendations and scan_id "' + job.jobId + '".'
+          : null,
       ].filter(Boolean);
       const sid = host.state && host.state.activeSessionId ? host.state.activeSessionId.get() : null;
       if (!sid) {
