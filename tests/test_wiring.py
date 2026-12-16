@@ -33,31 +33,41 @@ def test_action_routes_invalidate_the_shared_cache(api, monkeypatch):
     assert calls, "clear_alerts did not invalidate through core"
 
 
-def test_snapshot_writes_and_reads_the_cache_through_core(api, monkeypatch, tmp_path):
+def test_snapshot_writes_the_cache_through_core_and_reads_a_restart_baseline(api, monkeypatch):
+    """Patching core must reach the snapshot's disk writes — and, after a restart
+    (empty in-memory cache), its health baseline must come from the disk file."""
     saved = {}
     monkeypatch.setattr(api.core, "_save_disk_cache", lambda data: saved.update(data))
-    monkeypatch.setattr(api.core, "_load_disk_cache", lambda: {"from": "disk"})
-    payload = {"reachable": True, "today": {}, "plants": [], "alerts": [], "sensors": {}}
+    monkeypatch.setattr(api.core, "_load_disk_cache",
+                        lambda: {"fetchedAt": "2026-12-16T03:00:00+00:00", "plants": [{"id": "p1", "healthScore": 70}]})
+    payload = {"reachable": True, "today": {}, "plants": [{"id": "p1", "healthScore": 75}], "alerts": [], "sensors": {}}
     monkeypatch.setattr(api.snapshot, "_fetch_snapshot", lambda: payload)
     with api.core._lock:
         api.core._cache.update({"data": None, "at": 0.0, "refreshing": False, "generation": 0, "syncing": False})
     api.snapshot._refresh_worker()
+    written = api.core._cache["data"]
     assert saved.get("reachable") is True, saved
-    assert api.core._load_disk_cache() == {"from": "disk"}
+    assert written["plants"][0]["healthDelta"] == 5, written["plants"][0]
 
 
 def test_overview_refreshes_through_the_snapshot_module(api, monkeypatch):
-    """routes_scan must call snapshot._refresh_worker / _start_refresh, not copies."""
+    """A STALE cache must reach snapshot._start_refresh (a bare copy would not)."""
     touched = []
     monkeypatch.setattr(api.snapshot, "_start_refresh", lambda: touched.append("start") or True)
     monkeypatch.setattr(api.snapshot, "_refresh_worker", lambda: touched.append("work"))
     with api.core._lock:
         api.core._cache.update({"data": {"reachable": True, "today": {}, "plants": [], "alerts": [],
                                         "sensors": {}, "stale": False},
-                                "at": 9_999_999_999.0, "refreshing": False, "generation": 0, "syncing": False})
+                                "at": 0.0, "refreshing": False, "generation": 0, "syncing": False})
+    out = api.routes_scan.overview()
+    assert touched == ["start"], touched
+    assert out["cached"] is False
+    # ...and a fresh cache must NOT start another refresh.
+    touched.clear()
+    with api.core._lock:
+        api.core._cache.update({"at": 9_999_999_999.0})
     api.routes_scan.overview()
-    # A stale/absent cache would start a refresh; with a fresh one it must not.
-    assert touched == []
+    assert touched == [], touched
 
 
 def test_parts_package_carries_a_file_under_dashboard_so_remount_swaps_it(api):

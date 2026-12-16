@@ -42,7 +42,10 @@ def test_diagnostics_survives_a_failing_probe(api, monkeypatch):
 
     monkeypatch.setattr(api.urls, "_probe_cannai", boom)
     out = api.routes_config.diagnostics()
-    assert out["probe"]["error"].startswith("probe failed"), out["probe"]
+    # Fixed wording + a code; the exception detail goes to the log, not the payload.
+    assert out["probe"]["error"] == "probe could not run", out["probe"]
+    assert out["probe"]["code"] in api.errors.CODES, out["probe"]
+    assert "probe exploded" not in str(out), "the exception text must not leak into the payload"
 
 
 def test_refresh_failure_is_written_to_the_log(api, monkeypatch):

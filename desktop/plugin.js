@@ -1183,7 +1183,7 @@ function DiagnosticsPanel({ ctx }) {
         }),
       ] }),
     ] }),
-    err ? jsx('p', { className: 'text-[11px]', style: { color: 'var(--ui-danger, #f87171)' }, children: err + (scanHint ? ' — ' + scanHint : '') }) : null,
+    err ? jsx('p', { className: 'text-[11px]', style: { color: 'var(--ui-danger, #f87171)' }, children: err }) : null,
     rows.length ? jsx('dl', { className: 'grid grid-cols-[90px_1fr] gap-x-2 gap-y-1 text-[11px]', children: rows.flatMap(([k, v]) => [
       jsx('dt', { key: k + '-k', className: 'text-(--ui-text-tertiary)', children: k }),
       jsx('dd', { key: k + '-v', className: 'break-words text-(--ui-text-secondary)', children: v }),
@@ -1630,7 +1630,7 @@ function ScanPanel({ data, prefs, update, scanState, onStart }) {
         jsx('p', { className: 'text-[11px] text-(--ui-text-secondary)', children: (scan.progress || 'Taking a fresh Spectron photo, then running CannaAI vision analysis.') + (typeof scan.elapsedSeconds === 'number' ? ' · ' + Math.round(scan.elapsedSeconds) + 's elapsed' : '') }),
         jsx('div', { className: 'h-1 w-full overflow-hidden rounded-full bg-(--ui-stroke-tertiary)', children: jsx('div', { className: 'h-full w-1/2 rounded-full animate-pulse', style: { background: 'var(--ui-accent)' } }) }),
       ] }) : null,
-      err && !running ? jsx('p', { className: 'rounded-lg border px-2.5 py-1.5 text-[11.5px] text-red-300 break-words', style: { borderColor: 'color-mix(in srgb, #f87171 35%, var(--ui-stroke-tertiary))' }, role: 'alert', children: 'Scan failed: ' + err }) : null,
+      err && !running ? jsx('p', { className: 'rounded-lg border px-2.5 py-1.5 text-[11.5px] text-red-300 break-words', style: { borderColor: 'color-mix(in srgb, #f87171 35%, var(--ui-stroke-tertiary))' }, role: 'alert', children: 'Scan failed: ' + err + (scanHint ? ' — ' + scanHint : '') }) : null,
       result && report ? jsxs('div', { className: 'rounded-xl border border-(--ui-stroke-tertiary) p-3 space-y-2.5', children: [
         jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
           jsx(StatusDot, { tone: unstructured ? 'warn' : ((typeof summary.healthScore === 'number' && summary.healthScore >= 80) ? 'ok' : (typeof summary.healthScore === 'number' && summary.healthScore < 60 ? 'bad' : 'warn')) }),

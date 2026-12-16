@@ -62,7 +62,8 @@ def diagnostics():
     try:
         probe = _urls._probe_cannai(conn["cannaiUrl"], timeout=2.0)
     except Exception as exc:  # noqa: BLE001
-        probe = {"error": f"probe failed: {type(exc).__name__}: {exc}"}
+        _core._log.warning("diagnostics probe failed: %s: %s", type(exc).__name__, exc)
+        probe = {"error": "probe could not run", "code": _errors.classify_exception(exc)}
     log_info = {"path": str(_core._LOG_PATH), "bytes": _core._LOG_PATH.stat().st_size if _core._LOG_PATH.exists() else 0,
                 "maxBytes": _core._LOG_MAX_BYTES, "backups": _core._LOG_BACKUPS}
     try:
@@ -121,7 +122,8 @@ def set_config(payload: dict | None = Body(default=None)):
         try:
             raw_cfg = _core._CONFIG_PATH.read_text() if _core._CONFIG_PATH.exists() else ""
         except OSError as exc:  # noqa: BLE001 - reported to the panel
-            return _errors.plugin_error("CONFIG_FILE", f"could not read local_config.json: {exc}")
+            _core._log.warning("could not read local_config.json: %s", exc)
+            return _errors.plugin_error("CONFIG_FILE", "could not read local_config.json")
         if raw_cfg.strip():
             try:
                 cfg = json.loads(raw_cfg)
@@ -154,7 +156,8 @@ def set_config(payload: dict | None = Body(default=None)):
             os.replace(tmp_path, _core._CONFIG_PATH)
             tmp_path = None
         except Exception as exc:  # noqa: BLE001 - reported to the panel
-            return {"success": False, "error": f"could not write local_config.json: {exc}"}
+            _core._log.warning("could not write local_config.json: %s", exc)
+            return _errors.plugin_error("CONFIG_FILE", "could not write local_config.json — the address was not changed")
         finally:
             if tmp_path:
                 try:

@@ -20,6 +20,7 @@ from fastapi import APIRouter, Body, Depends
 from .core import *  # noqa: F401,F403
 from .compact import *  # noqa: F401,F403
 from . import core as _core
+from . import errors as _errors
 from . import guard as _guard
 
 router = APIRouter()
@@ -40,9 +41,10 @@ def _mutate_error(exc: Exception, fallback: str) -> dict:
         except Exception:
             detail = ""
         msg = f"HTTP {exc.code}" + (f": {detail.strip()[:160]}" if detail.strip() else "")
-        return {"success": False, "error": msg}
+        code = _errors.code_for_status(exc.code)
+        return _errors.plugin_error(code, msg)
     reason = getattr(exc, "reason", None) or str(exc)
-    return {"success": False, "error": (str(reason)[:160] or fallback)}
+    return _errors.plugin_error(_errors.classify_exception(exc), (str(reason)[:160] or fallback))
 
 
 @router.post("/alerts/clear", dependencies=[Depends(_guard.check_write)])

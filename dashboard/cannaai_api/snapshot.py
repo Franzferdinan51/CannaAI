@@ -135,7 +135,13 @@ def _refresh_worker() -> None:
         if not data.get("reachable") and not has_payload:
             # Total outage: raise so the fallback below serves the last good
             # snapshot from disk with stale=true instead of an empty shell.
-            raise RuntimeError("; ".join(data.get("errors") or ["CannaAI unreachable"])[:160])
+            outage = RuntimeError("; ".join(data.get("errors") or ["CannaAI unreachable"])[:160])
+            # Carry the real per-call codes through the raise: classifying the
+            # RuntimeError afterwards would collapse an AUTH or HTTP error into
+            # CANNAAI_UNREACHABLE.
+            outage.codes = tuple(sorted({_errors.classify_text(e) for e in (data.get("errors") or [])})
+                               or {"CANNAAI_UNREACHABLE"})
+            raise outage
         with _core._lock:
             if int(_core._cache.get("generation") or 0) != generation:
                 return  # invalidated mid-flight: this snapshot predates the change
@@ -167,7 +173,7 @@ def _refresh_worker() -> None:
             "stale": True,
             "staleReason": str(exc)[:160],
             "errors": [f"snapshot: {str(exc)[:160]}"],
-            "errorCodes": [_errors.classify_exception(exc)],
+            "errorCodes": list(getattr(exc, "codes", None) or [_errors.classify_exception(exc)]),
             "fetchedAt": previous.get("fetchedAt") or datetime.now(timezone.utc).isoformat(),
         }
         _core._log.warning("refresh failed url=%s error=%s", _core._cannai_url(), str(exc)[:300])

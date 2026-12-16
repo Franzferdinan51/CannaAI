@@ -57,12 +57,14 @@ def test_healthy_cannai_is_verified(api, server):
     res = api.urls._probe_cannai(url)
     assert res["reachable"] and res["verified"] is True and res["authRequired"] is False, res
     assert res["status"] == 200 and res["service"] == "cannaai", res
+    assert res["code"] is None, res
 
 
 def test_non_json_200_still_counts_as_answered(api, server):
     url = server({"/api/health": (200, {"Content-Type": "text/html"}, b"<html>hello</html>")})
     res = api.urls._probe_cannai(url)
     assert res["reachable"] and res["verified"] is True, res
+    assert res["code"] is None, res
 
 
 @pytest.mark.parametrize("code", [401, 403])
@@ -70,6 +72,7 @@ def test_auth_rejection_is_reported_as_auth_not_success(api, server, code):
     url = server({"/api/health": (code, {}, b"{}")})
     res = api.urls._probe_cannai(url)
     assert res["reachable"] is True and res["authRequired"] is True, res
+    assert res["code"] == "CANNAAI_AUTH", res
     assert "CANNAAI_API_TOKEN" in res["error"], res
 
 
@@ -78,12 +81,14 @@ def test_older_build_without_health_falls_back_to_plants(api, server):
     res = api.urls._probe_cannai(url)
     assert res["reachable"] and res["verified"] is True, res
     assert "/api/plants" in res["url"] and "without /api/health" in res.get("note", ""), res
+    assert res["code"] is None and res.get("buildCode") == "CANNAAI_OLD_BUILD", res
 
 
 def test_older_build_with_auth_on_plants(api, server):
     url = server({"/api/plants": (401, {}, b"{}")})
     res = api.urls._probe_cannai(url)
     assert res["verified"] is True and res["authRequired"] is True and "CANNAAI_API_TOKEN" in res["error"], res
+    assert res["code"] == "CANNAAI_AUTH", res
 
 
 def test_unrelated_server_is_reachable_but_not_verified(api, server):
@@ -91,6 +96,7 @@ def test_unrelated_server_is_reachable_but_not_verified(api, server):
     res = api.urls._probe_cannai(url)
     assert res["reachable"] is True and res["verified"] is False, res
     assert "does not look like CannaAI" in res["error"], res
+    assert res["code"] == "CANNAAI_NOT_CANNAAI", res
 
 
 def test_redirect_is_refused_and_not_followed(api, server):
@@ -100,6 +106,7 @@ def test_redirect_is_refused_and_not_followed(api, server):
     assert res["reachable"] is True and res["verified"] is False, res
     assert "redirect" in res["error"].lower(), res
     assert res["status"] == 302, res
+    assert res["code"] == "CANNAAI_REDIRECT", res
 
 
 def test_nothing_listening_is_reachable_false(api):
@@ -116,6 +123,9 @@ def test_nothing_listening_is_reachable_false(api):
     finally:
         sock.close()
     assert res["reachable"] is False and res["verified"] is False and res["error"], res
+    # A bound-but-not-listening port never answers, so the 1s timeout is what the
+    # probe reports; an actively refused connection would be CANNAAI_UNREACHABLE.
+    assert res["code"] in ("TIMEOUT", "CANNAAI_UNREACHABLE"), res
 
 
 def test_probe_never_forwards_the_token_off_box(api, server, monkeypatch):

@@ -18,6 +18,8 @@ strings for its own client-side failures).
 
 from __future__ import annotations
 
+import re
+
 # code -> (retryable, hint)
 CODES: dict[str, tuple[bool, str]] = {
     "CANNAAI_UNREACHABLE": (
@@ -33,6 +35,15 @@ CODES: dict[str, tuple[bool, str]] = {
         False,
         "This CannaAI build answered on a fallback route only (no /api/health). It works, but a feature may be "
         "missing — update CannaAI for the newest routes.",
+    ),
+    "CANNAAI_ROUTE_MISSING": (
+        False,
+        "This CannaAI build has no such route — it may be older than the plugin expects, or the id does not exist. "
+        "Update CannaAI or check the id; retrying the same call will not help.",
+    ),
+    "BAD_REQUEST": (
+        False,
+        "The request itself was not valid — the message names the field that was refused.",
     ),
     "CANNAAI_NOT_CANNAAI": (
         False,
@@ -96,7 +107,7 @@ def plugin_error(code: str, message: str, hint: str | None = None, retryable: bo
         "success": False,
         "error": str(message)[:600],
         "code": code,
-        "hint": hint if hint is not None else hint_for(code),
+        "hint": (hint or hint_for(code)),
         "retryable": retryable_for(code) if retryable is None else bool(retryable),
     }
 
@@ -119,28 +130,46 @@ def code_for_status(status, *, auth: bool = False, redirect: bool = False, not_f
 
 
 def classify_text(text: str) -> str:
-    """Best-effort code for an error string that carries no status (snapshot errors)."""
+    """Best-effort code for an error string that carries no structured status."""
     low = (text or "").lower()
+    status = re.search(r"\bhttp(?:\s*error)?\s*:?\s*(\d{3})\b", low)
+    if status:
+        code = int(status.group(1))
+        if code == 404:
+            return "CANNAAI_ROUTE_MISSING"
+        mapped = code_for_status(code)
+        return mapped
+    if re.search(r"\b40[13]\b", low) or "unauthor" in low or "forbidden" in low:
+        return "CANNAAI_AUTH"
     if "timed out" in low or "timeout" in low:
         return "TIMEOUT"
-    if "unreachable" in low or "refused" in low or "nodename" in low or "no route" in low:
+    if "not found" in low or "no such route" in low:
+        return "CANNAAI_ROUTE_MISSING"
+    if "spectron" in low or "camera" in low or "photo path" in low:
+        return "SCAN_NO_CAMERA"
+    if "expecting value" in low or "jsondecode" in low or "not json" in low or "invalid json" in low:
+        return "CANNAAI_NOT_CANNAAI"
+    if "refused" in low or "unreachable" in low or "nodename" in low or "no route to host" in low:
         return "CANNAAI_UNREACHABLE"
-    if "401" in low or "403" in low or "unauthor" in low:
-        return "CANNAAI_AUTH"
-    if "http 5" in low or "http 4" in low:
-        return "CANNAAI_HTTP_ERROR"
-    if "redirect" in low:
-        return "CANNAAI_REDIRECT"
     return "UNKNOWN"
 
 
 def classify_exception(exc: BaseException) -> str:
-    """Map a Python exception from an outbound CannaAI call to a code."""
+    """Map a Python exception from an outbound CannaAI call to a code.
+
+    Only transport failures are blamed on the network; a JSON/decode failure
+    means something answered with the wrong shape (NOT_CANNAAI), and anything
+    else is UNKNOWN rather than a misleading "check that it is running".
+    """
     name = type(exc).__name__
     text = str(exc).lower()
-    if name in ("TimeoutError", "timeout") or "timed out" in text or "timeout" in text:
+    if name in ("TimeoutError", "timeout") or "timed out" in text or "timed out" in name.lower():
         return "TIMEOUT"
-    return "CANNAAI_UNREACHABLE"
+    if isinstance(exc, ValueError) or "json" in name.lower() or "expecting value" in text:
+        return "CANNAAI_NOT_CANNAAI"
+    if isinstance(exc, (OSError, ConnectionError)) or "refused" in text or "unreachable" in text:
+        return "CANNAAI_UNREACHABLE"
+    return "UNKNOWN"
 
 
 __all__ = [

@@ -143,6 +143,8 @@ def _load_scan_state_from_disk() -> None:
                 saved["status"] = "error"
                 saved["scanning"] = False
                 saved["error"] = "Scan was interrupted when the backend restarted. Run the scan again."
+                saved["errorCode"] = "SCAN_NOT_READY"
+                saved["errorHint"] = _errors.hint_for("SCAN_NOT_READY")
             with _scan_lock:
                 _scan_state.update(saved)
     except Exception:
@@ -353,7 +355,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                 "scanning": False,
                 "finishedAt": datetime.now(timezone.utc).isoformat(),
                 "durationSeconds": round(time.time() - started, 1),
-                "error": (str(exc).replace("HTTP ", "") or "scan failed")[:500],
+                "error": (str(exc) or "scan failed")[:500],
                 "errorCode": _errors.classify_text(str(exc)),
                 "errorHint": _errors.hint_for(_errors.classify_text(str(exc))),
             })
@@ -409,7 +411,7 @@ def _run_scan_job(job_id: str, args: dict) -> None:
                 "scanning": False,
                 "finishedAt": datetime.now(timezone.utc).isoformat(),
                 "durationSeconds": round(time.time() - started, 1),
-                "error": (str(exc).replace("HTTP ", "") or "scan failed")[:500],
+                "error": (str(exc) or "scan failed")[:500],
                 "errorCode": _errors.classify_text(str(exc)),
                 "errorHint": _errors.hint_for(_errors.classify_text(str(exc))),
             })
@@ -423,7 +425,7 @@ def start_scan(payload: dict | None = Body(default=None)):
     payload = payload if isinstance(payload, dict) else {}
     camera = str(payload.get("camera") or "main").strip().lower()
     if camera not in ("main", "sub"):
-        return _errors.plugin_error("SCAN_NO_CAMERA", "camera must be 'main' or 'sub'")
+        return _errors.plugin_error("BAD_REQUEST", "camera must be 'main' or 'sub'")
     args: dict = {"camera": camera}
     for key, max_len in (("plantName", 80), ("plantId", 80), ("leafSymptoms", 500),
                          ("additionalNotes", 1000), ("model", 120), ("strain", 80), ("growthStage", 80)):
