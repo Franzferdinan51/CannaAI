@@ -65,8 +65,12 @@ def test_plaintext_token_requires_an_explicit_opt_in(api, tools_mod, monkeypatch
     ("100.88.161.36", True),   # tailnet (100.64.0.0/10)
     ("::ffff:100.88.161.36", True),  # tailnet peer seen through `--host ::`
     ("::ffff:10.0.0.5", True),
+    ("fc00::1", True), ("fe80::1", True),
     ("", False), ("not-an-ip", False),  # fail closed, like the host's own boundary gate
     ("8.8.8.8", False), ("1.1.1.1", False), ("2001:4860:4860::8888", False), ("::ffff:8.8.8.8", False),
+    # ipaddress.is_private is wider than this owner's network on newer Pythons —
+    # TEST-NET, benchmark, 0/8 and 240/4 must NOT count as local.
+    ("203.0.113.9", False), ("198.18.0.1", False), ("0.0.0.0", False), ("240.0.0.1", False),
 ])
 def test_guard_classifies_client_hosts(api, host, allowed):
     assert api.guard._host_is_local_or_private(host) is allowed
@@ -214,3 +218,55 @@ def test_a_failing_refresh_backs_off_instead_of_hammering(api, monkeypatch):
         api.core._cache["failAt"] = 0.0
     api.snapshot._refresh_worker()
     assert api.core._cache["failBackoff"] == 0.0
+
+
+def test_the_tool_path_also_refuses_redirects(tools_mod):
+    """tools.py is standalone, so its opener must carry its own redirect refusal."""
+    assert any(isinstance(h, tools_mod._NoRedirect) for h in tools_mod._opener().handlers), tools_mod._opener().handlers
+    assert "urlopen(req" not in open(tools_mod.__file__, encoding="utf-8").read()
+
+
+def test_tool_http_does_not_hand_the_token_to_a_redirect_target(tools_mod, monkeypatch):
+    import http.server
+    import json
+    import threading
+
+    seen = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen.append(dict(self.headers))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"success": True}).encode())
+
+        def log_message(self, *a):
+            pass
+
+    def make_redirector(port):
+        class Redirect(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{port}/api/plants")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        return Redirect
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+    redirect = http.server.HTTPServer(("127.0.0.1", 0), make_redirector(target.server_address[1]))
+    threading.Thread(target=redirect.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("CANNAAI_API_TOKEN", "tok-tool-redirect")
+        monkeypatch.setenv("CANNAAI_URL", f"http://127.0.0.1:{redirect.server_address[1]}")
+        assert tools_mod._auth_headers("http://127.0.0.1:1/x")["Authorization"].startswith("Bearer")
+        status, payload = tools_mod._http("GET", "/api/plants", timeout=3)
+        assert seen == [], "the redirect target received a request"
+        assert status in (0, 302) or (isinstance(payload, (str, dict)) and status != 200), (status, payload)
+    finally:
+        redirect.shutdown()
+        target.shutdown()

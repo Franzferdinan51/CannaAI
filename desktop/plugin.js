@@ -242,6 +242,15 @@ function typeLabel(type) {
   return value.replace(/[_-]+/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
 }
 
+// Every route answers {success:false, error, code, hint, retryable} flat, but a
+// route that raises HTTPException (the write guard, a 403) arrives as
+// {detail: {...}} instead. Read both so the message is never "unknown error".
+function errText(res, fallback) {
+  if (!res) return fallback;
+  const body = (res.detail && typeof res.detail === 'object') ? res.detail : res;
+  return body.error || body.message || (typeof res.detail === 'string' ? res.detail : '') || fallback;
+}
+
 function isMuted(alert, mutedTypes) {
   return Array.isArray(mutedTypes) && mutedTypes.includes(alert.type);
 }
@@ -1040,8 +1049,8 @@ function ConnectionEditor({ ctx }) {
           setNotice({ kind: 'bad', text: 'Saved ' + conn.cannaiUrl + ', but it did not answer' + (probe && probe.error ? ': ' + probe.error : '') + ' — check the address and that CannaAI is running there.' });
         }
       } else {
-        setNotice({ kind: 'bad', text: ((res && res.error) || 'Could not save the address')
-          + (res && res.hint ? ' — ' + res.hint : '') });
+        setNotice({ kind: 'bad', text: errText(res, 'Could not save the address')
+          + ((res && (res.hint || (res.detail && res.detail.hint))) ? ' — ' + (res.hint || res.detail.hint) : '') });
       }
     } catch (err) {
       setNotice({ kind: 'bad', text: err && err.message ? err.message : 'Could not save the address' });
@@ -1132,7 +1141,7 @@ function DiagnosticsPanel({ ctx }) {
     try {
       const res = await ctx.rest('/diagnostics', { timeoutMs: 15000 });
       if (!alive.current) return;
-      if (!res || res.success === false) throw new Error((res && res.error) || 'diagnostics failed');
+      if (!res || res.success === false) throw new Error(errText(res, 'diagnostics failed'));
       setData(res);
     } catch (e) {
       if (alive.current) setErr(e && e.message ? e.message : 'diagnostics failed');
@@ -1331,6 +1340,9 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
     : alerts;
   let visibleAlerts = viewPool;
   if (alertView === 'open') visibleAlerts = visibleAlerts.filter((a) => !isMuted(a, mutedTypes));
+  // The 'All' tab honours the "Acknowledged alerts" option (the Acked tab is the
+  // explicit way to see them either way).
+  if (alertView === 'all' && !prefs.showAcknowledged) visibleAlerts = visibleAlerts.filter((a) => !a.acknowledged);
   if (criticalOnly) visibleAlerts = visibleAlerts.filter((a) => isCriticalSeverity(a.severity));
   const capped = expanded ? visibleAlerts : visibleAlerts.slice(0, prefs.alertsLimit);
 
@@ -1994,7 +2006,7 @@ function Page({ ctx, mounted }) {
       const res = await ctx.rest('/ai/models', { method: 'POST', body: updates, timeoutMs: 20000 });
       if (!mounted()) return;
       if (!res || res.success === false) {
-        const msg = (res && res.error) || 'Model update failed';
+        const msg = errText(res, 'Model update failed');
         setModelState((s) => ({ ...s, saving: false, error: msg }));
         setNotice('Model switch failed: ' + msg);
         return;
@@ -2223,7 +2235,7 @@ function Page({ ctx, mounted }) {
         return;
       }
       if (!res || res.success === false) {
-        const msg = (res && res.error) || 'could not start scan';
+        const msg = errText(res, 'could not start scan');
         setScanState((s) => ({ ...s, starting: false, error: msg }));
         setNotice('Scan failed to start: ' + msg);
         return;
@@ -2327,7 +2339,7 @@ function Page({ ctx, mounted }) {
       const res = await ctx.rest('/alerts/clear', { method: 'POST', body: { scope }, timeoutMs: 20000 });
       if (!mounted()) return;
       if (res && res.success === false) {
-        setNotice('Clear failed: ' + (res.error || 'unknown error'));
+        setNotice('Clear failed: ' + errText(res, 'unknown error'));
       } else {
         const n = res && typeof res.deleted === 'number' ? res.deleted : 0;
         setNotice('Cleared ' + n + ' alert' + (n === 1 ? '' : 's') + '.');
@@ -2349,7 +2361,7 @@ function Page({ ctx, mounted }) {
       const res = await ctx.rest(path, { method: (options && options.method) || 'POST', body: options && options.body, timeoutMs: 20000 });
       if (!mounted()) return res;
       if (res && res.success === false) {
-        setNotice(((options && options.failPrefix) || 'Action failed') + ': ' + (res.error || 'unknown error'));
+        setNotice(((options && options.failPrefix) || 'Action failed') + ': ' + errText(res, 'unknown error'));
         return res;
       }
       if (okMessage) setNotice(typeof okMessage === 'function' ? okMessage(res) : okMessage);
@@ -2784,7 +2796,7 @@ export default {
                 host.notify({ kind: 'success', message: 'Cleared ' + n + ' open CannaAI alert' + (n === 1 ? '' : 's') + '.' });
                 emitChanged();
               } else {
-                host.notify({ kind: 'error', message: 'Could not clear alerts: ' + ((res && res.error) || 'unknown error') });
+                host.notify({ kind: 'error', message: 'Could not clear alerts: ' + errText(res, 'unknown error') });
               }
             } catch (err) {
               host.notify({ kind: 'error', message: 'Could not clear alerts: ' + (err && err.message ? err.message : 'request failed') });

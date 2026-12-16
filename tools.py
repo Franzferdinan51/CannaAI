@@ -223,6 +223,23 @@ def _run(cmd: list[str] | None, argv: list[str], timeout: int = 60) -> tuple[int
         return 127, "", f"{type(e).__name__}: {e}"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects on the tool path too.
+
+    urllib re-sends the request headers to a redirect target, so a CannaAI that
+    answers 302 would hand the API token to whatever host it names — over plain
+    http, with no opt-in. The dashboard half (dashboard/cannaai_api/core.py) uses
+    the same class; tools.py stays standalone so the two copies must match.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _opener():
+    return urllib.request.build_opener(_NoRedirect())
+
+
 def _http(method: str, path: str, body: dict | None = None, timeout: int = 60):
     """One HTTP call to the CannaAI backend. Returns (status, parsed-or-text)."""
     url = _cannai_url() + path
@@ -236,7 +253,7 @@ def _http(method: str, path: str, body: dict | None = None, timeout: int = 60):
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _opener().open(req, timeout=timeout) as resp:
             text = resp.read().decode("utf-8", "replace")
             try:
                 return resp.status, json.loads(text)
@@ -631,7 +648,7 @@ def _upload_plant_image(plant_id: str, image_path: Path, description: str) -> di
         **_auth_headers(url),
     })
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with _opener().open(req, timeout=120) as resp:
             txt = resp.read().decode("utf-8", "replace")
             try:
                 return json.loads(txt)
