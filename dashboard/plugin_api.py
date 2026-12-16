@@ -12,6 +12,7 @@ pane. The last good snapshot is also persisted to disk and served with
 The implementation lives in dashboard/cannaai_api/:
 
     errors.py         error taxonomy: code / message / hint / retryable
+    guard.py          loopback/private-network guard for the write routes
     core.py           config + effective address, logging, cache, HTTP helpers
     compact.py        payload -> pane shapes (plants, alerts, today, finances)
     urls.py           address normalisation, connection state, reachability probe
@@ -57,6 +58,7 @@ def _part(name: str):
 # module tolerates being imported first.
 core = _part("core")
 errors = _part("errors")
+guard = _part("guard")
 compact = _part("compact")
 urls = _part("urls")
 snapshot = _part("snapshot")

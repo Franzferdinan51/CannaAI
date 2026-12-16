@@ -15,11 +15,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 
 from .core import *  # noqa: F401,F403
 from . import core as _core
 from . import errors as _errors
+from . import guard as _guard
 from . import routes_scan as _routes_scan
 from . import urls as _urls
 from . import core as _core
@@ -103,7 +104,7 @@ def get_config():
     return {"success": True, "connection": _urls._connection_state()}
 
 
-@router.post("/config")
+@router.post("/config", dependencies=[Depends(_guard.check_write)])
 def set_config(payload: dict | None = Body(default=None)):
     """Save the CannaAI address into local_config.json and probe it.
 

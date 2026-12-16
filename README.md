@@ -140,3 +140,17 @@ tiles under Hermes' 256 KiB vision budget) when **Pillow** is importable by the
 plugin host's Python (it is on the stock Hermes install). Without Pillow the
 scan still runs and the prompt says the pack is unavailable and to analyze the
 original photo directly.
+
+## Security
+
+- **Token**: `CANNAAI_API_TOKEN` (or `CANNAI_API_TOKEN`) from the environment — Hermes injects `.env` — or a
+  0600 file at `~/.hermes/secrets/cannaai_api_token`. The token is never logged, never returned by an
+  endpoint and never written into `local_config.json`.
+- **Transport rule**: the token is sent over `https://` anywhere, or over plain `http://` only to loopback.
+  For a plain-http LAN/Tailscale CannaAI the plugin refuses to send it and the probe says so; an owner who
+  trusts that network can opt in with `CANNAAI_TRUST_PLAINTEXT_TOKEN=1` (optionally
+  `CANNAAI_TRUST_PLAINTEXT_HOSTS=host:port,host2`).
+- **Write routes**: `/config`, `/alerts/*`, `/tasks*`, `/journal`, `/ai/models` and `/scan` only accept
+  loopback, RFC1918, link-local and Tailscale (`100.64.0.0/10`) clients; anything else gets HTTP 403 with a
+  `REMOTE_WRITE_BLOCKED` code. Override for an unusual deployment with `CANNAAI_ALLOW_REMOTE_WRITES=1`.
+- **Probe** never follows a redirect, so the token cannot be forwarded to whatever host answers.

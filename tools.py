@@ -72,21 +72,69 @@ def _cannai_url() -> str:
     return _DEFAULT_URL
 
 
-def _auth_headers(url: str = "") -> dict:
-    """API token headers — only over https or to loopback.
+_TRUST_PLAINTEXT_ENV = ("CANNAAI_TRUST_PLAINTEXT_TOKEN", "CANNAAI_TRUST_PLAINTEXT")
 
-    Same rule as the dashboard half: a LAN/Tailscale CannaAI reached over plain
-    http:// must not be handed the bearer in clear text.
+
+def _api_token() -> str:
+    """The CannaAI API token, from env or a 0600 secrets file.
+
+    Order: CANNAAI_API_TOKEN (or CANNAI_API_TOKEN) in the environment — which is
+    how Hermes' .env is injected — then ~/.hermes/secrets/cannaai_api_token.
+    The value is never logged, never returned in an API payload and never
+    written into local_config.json.
     """
-    token = (os.environ.get("CANNAAI_API_TOKEN") or "").strip()
+    for key in ("CANNAAI_API_TOKEN", "CANNAI_API_TOKEN"):
+        value = (os.environ.get(key) or "").strip()
+        if value:
+            return value
+    try:
+        path = Path.home() / ".hermes" / "secrets" / "cannaai_api_token"
+        if path.is_file():
+            return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _plaintext_token_allowed(url: str) -> bool:
+    """Opt-in for sending the token over plain http:// to a host the owner trusts.
+
+    Off by default: the token is for https and loopback only. An owner who runs
+    CannaAI behind Tailscale on plain http can set CANNAAI_TRUST_PLAINTEXT_TOKEN=1
+    (optionally with CANNAAI_TRUST_PLAINTEXT_HOSTS="host:port,host2" to name the
+    hosts; unset means any host).
+    """
+    if not any((os.environ.get(k) or "").strip().lower() in ("1", "true", "yes", "on") for k in _TRUST_PLAINTEXT_ENV):
+        return False
+    allowed = (os.environ.get("CANNAAI_TRUST_PLAINTEXT_HOSTS") or "").strip().lower()
+    if not allowed:
+        return True
+    try:
+        netloc = urllib.parse.urlsplit(url).netloc.lower()
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except Exception:  # noqa: BLE001
+        return False
+    names = {part.strip() for part in allowed.split(",") if part.strip()}
+    return netloc in names or host in names
+
+
+def _auth_headers(url: str = "") -> dict:
+    """Bearer headers for CannaAI, only over a channel that can carry them.
+
+    The token goes out for https anywhere and for plain http only to this
+    machine — never in clear text across a LAN/Tailscale hop unless the owner
+    explicitly opted in (CANNAAI_TRUST_PLAINTEXT_TOKEN=1).
+    """
+    token = _api_token()
     if not token:
         return {}
+    target = url or _cannai_url()
     try:
-        parts = urllib.parse.urlsplit(url or _cannai_url())
-        host = (parts.hostname or "").lower()
-    except Exception:
+        parts = urllib.parse.urlsplit(target)
+        scheme, host = parts.scheme, (parts.hostname or "").lower()
+    except Exception:  # noqa: BLE001 - an unparsable URL gets no credentials
         return {}
-    if parts.scheme == "https" or host in ("localhost", "127.0.0.1", "::1"):
+    if scheme == "https" or host in ("localhost", "127.0.0.1", "::1") or _plaintext_token_allowed(target):
         return {"Authorization": f"Bearer {token}", "X-CannaAI-API-Token": token}
     return {}
 

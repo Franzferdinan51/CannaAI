@@ -15,11 +15,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 
 from .core import *  # noqa: F401,F403
 from .compact import *  # noqa: F401,F403
 from . import core as _core
+from . import guard as _guard
 
 router = APIRouter()
 
@@ -44,7 +45,7 @@ def _mutate_error(exc: Exception, fallback: str) -> dict:
     return {"success": False, "error": (str(reason)[:160] or fallback)}
 
 
-@router.post("/alerts/clear")
+@router.post("/alerts/clear", dependencies=[Depends(_guard.check_write)])
 def clear_alerts(payload: dict | None = Body(default=None)):
     """Clear alerts on the CannaAI backend.
 
@@ -68,7 +69,7 @@ def clear_alerts(payload: dict | None = Body(default=None)):
         return {**_mutate_error(exc, "clear failed"), "deleted": 0, "scope": scope}
 
 
-@router.post("/alerts/{alert_id}/acknowledge")
+@router.post("/alerts/{alert_id}/acknowledge", dependencies=[Depends(_guard.check_write)])
 def acknowledge_alert(alert_id: str, payload: dict | None = Body(default=None)):
     payload = payload if isinstance(payload, dict) else {}
     acknowledged = payload.get("acknowledged", True)
@@ -82,7 +83,7 @@ def acknowledge_alert(alert_id: str, payload: dict | None = Body(default=None)):
         return _mutate_error(exc, "acknowledge failed")
 
 
-@router.delete("/alerts/{alert_id}")
+@router.delete("/alerts/{alert_id}", dependencies=[Depends(_guard.check_write)])
 def delete_alert(alert_id: str):
     try:
         _core._send_json("DELETE", "/api/alerts/" + urllib.parse.quote(alert_id, safe=""))
@@ -92,7 +93,7 @@ def delete_alert(alert_id: str):
         return _mutate_error(exc, "delete failed")
 
 
-@router.post("/tasks")
+@router.post("/tasks", dependencies=[Depends(_guard.check_write)])
 def create_task(payload: dict | None = Body(default=None)):
     payload = payload if isinstance(payload, dict) else {}
     title = str(payload.get("title") or "").strip()
@@ -111,7 +112,7 @@ def create_task(payload: dict | None = Body(default=None)):
         return _mutate_error(exc, "create task failed")
 
 
-@router.post("/tasks/{task_id}/complete")
+@router.post("/tasks/{task_id}/complete", dependencies=[Depends(_guard.check_write)])
 def complete_task(task_id: str, payload: dict | None = Body(default=None)):
     payload = payload if isinstance(payload, dict) else {}
     body = {"notes": str(payload.get("notes"))[:5000]} if payload.get("notes") else {}
@@ -124,7 +125,7 @@ def complete_task(task_id: str, payload: dict | None = Body(default=None)):
         return _mutate_error(exc, "complete task failed")
 
 
-@router.post("/journal")
+@router.post("/journal", dependencies=[Depends(_guard.check_write)])
 def log_journal(payload: dict | None = Body(default=None)):
     payload = payload if isinstance(payload, dict) else {}
     description = str(payload.get("description") or "").strip()
@@ -255,7 +256,7 @@ def ai_models():
         return _mutate_error(exc, "could not load AI models")
 
 
-@router.post("/ai/models")
+@router.post("/ai/models", dependencies=[Depends(_guard.check_write)])
 def set_ai_model(payload: dict | None = Body(default=None)):
     payload = payload if isinstance(payload, dict) else {}
     updates: dict = {}

@@ -54,6 +54,11 @@ CODES: dict[str, tuple[bool, str]] = {
         False,
         "That is not a usable address — see the message for the exact rule that was broken.",
     ),
+    "REMOTE_WRITE_BLOCKED": (
+        False,
+        "This plugin's write routes only accept loopback, private-network and Tailscale clients. Reach Hermes "
+        "through its normal address (or start it with CANNAAI_ALLOW_REMOTE_WRITES=1 for an unusual deployment).",
+    ),
     "SCAN_IN_PROGRESS": (
         True,
         "A scan is already running. Wait for it to finish before starting another.",

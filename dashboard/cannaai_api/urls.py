@@ -109,8 +109,9 @@ def _token_hint(url: str) -> str:
     if url.startswith("https://") or url.startswith("http://127.0.0.1") or url.startswith("http://localhost") \
             or url.startswith("http://[::1]"):
         return "set CANNAAI_API_TOKEN (or cannaai_api_token in local_config.json)."
-    return ("the API token is only sent over https:// or to 127.0.0.1 — this address is plain http, "
-            "so raise the token check on CannaAI, or expose it over https and use that URL.")
+    return ("the API token is only sent over https:// or to 127.0.0.1 — this address is plain http, so raise "
+            "the token check on CannaAI, expose it over https and use that URL, or (if you trust this network) "
+            "set CANNAAI_TRUST_PLAINTEXT_TOKEN=1 and optionally CANNAAI_TRUST_PLAINTEXT_HOSTS=host:port.")
 
 
 def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:

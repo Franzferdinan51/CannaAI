@@ -15,10 +15,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 
 from . import core as _core
-from . import errors as _errors  # noqa: F401
+from . import errors as _errors
+from . import guard as _guard  # noqa: F401
 from .core import *  # noqa: F401,F403
 from .snapshot import *  # noqa: F401,F403
 from .routes_actions import *  # noqa: F401,F403
@@ -415,7 +416,7 @@ def _run_scan_job(job_id: str, args: dict) -> None:
             _persist_scan_state(_scan_state)
 
 
-@router.post("/scan")
+@router.post("/scan", dependencies=[Depends(_guard.check_write)])
 def start_scan(payload: dict | None = Body(default=None)):
     """Start a fresh Spectron + CannaAI analysis in the background; poll /scan/status."""
     _load_scan_state_from_disk()
