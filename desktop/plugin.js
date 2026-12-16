@@ -2233,7 +2233,7 @@ function Page({ ctx, mounted }) {
         // A scan someone else started: show it, but do not claim ownership —
         // this pane must not submit its report to the chat as its own.
         setScanState((s) => ({ ...s, starting: false, error: null, data: { success: true, status: 'running', scanning: true, jobId: res.jobId, plantName: '', camera: args.camera || 'main', progress: 'Another scan is already running.' } }));
-        setNotice('A scan is already running — showing its progress. Start a new one when it finishes.');
+        setNotice(res.hint || 'A scan is already running — showing its progress. Start a new one when it finishes.');
         void pollScan();
         return;
       }

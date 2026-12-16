@@ -249,11 +249,24 @@ def test_a_second_scan_request_says_it_is_already_running(api, monkeypatch):
 
 
 def test_no_code_is_defined_that_nothing_emits(api):
-    """A code with no producer is documentation that lies — PLUGIN_ROUTE_MISSING was one."""
+    """A code with no producer is documentation that lies — PLUGIN_ROUTE_MISSING was one.
+
+    errors.py itself is where every code is *declared*, so its CODES table is
+    stripped before scanning: otherwise the dict keys satisfy the assertion and
+    the test proves nothing (it passed even with the producer removed).
+    """
     import pathlib
+
     root = pathlib.Path(api.__file__).resolve().parent
-    sources = "\n".join(f.read_text() for f in root.rglob("*.py"))
-    for code in api.errors.CODES:
-        if code == "UNKNOWN":
-            continue  # the documented fallback
-        assert code in sources, f"{code} is in CODES but no module can emit it"
+    parts = []
+    for path in root.rglob("*.py"):
+        text = path.read_text()
+        if path.name == "errors.py":
+            start = text.index("CODES: dict")
+            end = text.index("\n}\n", start) + 3
+            text = text[:start] + text[end:]
+        parts.append(text)
+    sources = "\n".join(parts)
+    missing = [code for code in api.errors.CODES
+               if code != "UNKNOWN" and code not in sources]
+    assert missing == [], f"{missing} are in CODES but no module can emit them"

@@ -33,14 +33,6 @@ jobs:
         working-directory: tests
         run: python -m pytest -q
 
-      - name: Lint the desktop pane (no-undef + hook rules)
-        run: |
-          # node --check only proves the file parses. no-undef catches a name used
-          # outside its scope and react-hooks/rules-of-hooks catches a hook after an
-          # early return (React error #310) — both reached a branch before this step.
-          npm ci --no-audit --no-fund
-          npx eslint desktop/plugin.js
-
       - name: Plain-python contract script (no pytest)
         run: python tests/test_plugin.py
 
@@ -51,6 +43,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+
+      - name: Lint the desktop pane (no-undef + hook rules)
+        run: |
+          # node --check only proves the file parses. no-undef catches a name used
+          # outside its scope and react-hooks/rules-of-hooks catches a hook after an
+          # early return (React error #310) — both reached a branch before this step.
+          npm ci --no-audit --no-fund
+          npx eslint desktop/plugin.js
 
       - name: Desktop pane syntax check
         run: node --check desktop/plugin.js

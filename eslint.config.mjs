@@ -11,7 +11,7 @@ import reactHooks from "eslint-plugin-react-hooks";
 
 export default [
   {
-    files: ["desktop/plugin.js"],
+    files: ["desktop/**/*.js"],
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: "module",
@@ -43,7 +43,7 @@ export default [
     },
     plugins: { "react-hooks": reactHooks },
     rules: {
-      "no-undef": "error",
+      "no-undef": ["error", { typeof: true }],
       "react-hooks/rules-of-hooks": "error",
     },
   },
