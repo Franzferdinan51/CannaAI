@@ -31,6 +31,12 @@ provides_tools:
   - cannaai_sensors_latest
   - cannaai_alerts
   - cannaai_analyze
+  - cannaai_scan
+  - cannaai_clear_alerts
+  - cannaai_ack_alert
+  - cannaai_add_task
+  - cannaai_complete_task
+  - cannaai_log_journal
 provides_hooks: []
 requires_env: []
 optional_env:
