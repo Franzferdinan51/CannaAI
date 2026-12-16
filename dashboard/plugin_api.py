@@ -638,6 +638,128 @@ def ping():
     return {"success": True, "service": "cannaai-system", "url": _cannai_url()}
 
 
+_CANNAI_URL_KEYS = ("cannai_url", "cannaai_url", "url")
+
+
+def _env_cannai_url() -> str:
+    """The CANNAAI_URL env override, when set (it wins over the saved config)."""
+    return (os.environ.get("CANNAAI_URL") or os.environ.get("CANNAI_URL") or "").strip()
+
+
+def _normalize_cannai_url(raw: str) -> tuple[str | None, str | None]:
+    """Normalise a user-typed CannaAI address; returns (url, error).
+
+    Accepts bare ``host:port`` (the common LAN form) and adds ``http://``.
+    Only http/https with a host, no query/fragment — this value becomes the
+    base of every request the plugin makes, so nothing exotic is allowed.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return "", None
+    if len(text) > 300:
+        return None, "URL is too long"
+    if "://" not in text:
+        text = "http://" + text
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme not in ("http", "https"):
+        return None, "URL must start with http:// or https://"
+    if not parsed.hostname:
+        return None, "URL has no host (try 192.168.1.50:3000)"
+    if parsed.query or parsed.fragment:
+        return None, "URL must not include a query string or fragment"
+    path = parsed.path.rstrip("/")
+    return f"{parsed.scheme}://{parsed.netloc}{path}", None
+
+
+def _connection_state() -> dict:
+    """Where the CannaAI address comes from right now (env > config > default)."""
+    env_url = _env_cannai_url()
+    cfg = _config()
+    saved = ""
+    for key in _CANNAI_URL_KEYS:
+        value = str(cfg.get(key) or "").strip()
+        if value:
+            saved = value.rstrip("/")
+            break
+    source = "env" if env_url else ("config" if saved else "default")
+    return {
+        "cannaiUrl": _cannai_url(),
+        "savedUrl": saved,
+        "envOverride": bool(env_url),
+        "source": source,
+        "defaultUrl": "http://127.0.0.1:3000",
+        "configPath": str(_CONFIG_PATH),
+        "configWritable": os.access(_CONFIG_PATH.parent, os.W_OK),
+    }
+
+
+def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
+    """One reachability probe against ``base_url`` — answers, never raises."""
+    probe_url = base_url.rstrip("/") + "/api/health"
+    req = urllib.request.Request(probe_url, headers={"Accept": "application/json", **_auth_headers()})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = None
+            try:
+                payload = json.loads(resp.read().decode("utf-8", "replace"))
+            except Exception:  # noqa: BLE001 - a non-JSON 200 still means reachable
+                payload = None
+            return {"reachable": True, "status": resp.status, "url": probe_url,
+                    "service": (payload or {}).get("service") if isinstance(payload, dict) else None}
+    except urllib.error.HTTPError as exc:
+        # Any HTTP answer means something is listening on that address.
+        return {"reachable": exc.code < 500, "status": exc.code, "url": probe_url,
+                "error": f"HTTP {exc.code}" if exc.code >= 500 else None}
+    except Exception as exc:  # noqa: BLE001 - surfaced in the payload
+        reason = getattr(exc, "reason", None) or str(exc)
+        return {"reachable": False, "status": None, "url": probe_url, "error": str(reason)[:160]}
+
+
+@router.get("/config")
+def get_config():
+    """Connection settings for the Options panel (CannaAI address + its source)."""
+    return {"success": True, "connection": _connection_state()}
+
+
+@router.post("/config")
+def set_config(payload: dict | None = Body(default=None)):
+    """Save the CannaAI address into local_config.json and probe it.
+
+    payload: {"cannaiUrl": "192.168.1.50:3000"} (empty string clears the saved
+    value and falls back to the default). Never touches env overrides.
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    if "cannaiUrl" not in payload:
+        return {"success": False, "error": "nothing to update — send cannaiUrl"}
+    url, err = _normalize_cannai_url(str(payload.get("cannaiUrl") or ""))
+    if err:
+        return {"success": False, "error": err}
+    try:
+        cfg = json.loads(_CONFIG_PATH.read_text()) if _CONFIG_PATH.exists() else {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except Exception:  # noqa: BLE001 - a corrupt config is replaced, not trusted
+        cfg = {}
+    for key in _CANNAI_URL_KEYS:
+        cfg.pop(key, None)
+    if url:
+        cfg["cannai_url"] = url
+    try:
+        _CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _CONFIG_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cfg, indent=2) + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, _CONFIG_PATH)
+    except Exception as exc:  # noqa: BLE001 - reported to the panel
+        return {"success": False, "error": f"could not write local_config.json: {exc}"}
+    _invalidate_cache()
+    state = _connection_state()
+    probe = _probe_cannai(state["cannaiUrl"]) if url else None
+    message = ("Saved. Overridden by CANNAAI_URL in the environment." if state["envOverride"]
+               else ("Saved and reachable." if probe and probe["reachable"] else "Saved."))
+    return {"success": True, "connection": state, "probe": probe, "message": message}
+
+
 def _mutate_error(exc: Exception, fallback: str) -> dict:
     if isinstance(exc, urllib.error.HTTPError):
         detail = ""

@@ -120,7 +120,13 @@ environment variables or a `local_config.json` next to the plugin code
 (copy `local_config.example.json`; it is git-ignored):
 
 - `CANNAI_URL` / `cannai_url` — CannaAI backend base URL
-  (default `http://localhost:3000`)
+  (default `http://localhost:3000`). Easiest: open the panel's **Options** and
+  type the address under **CannaAI connection** — Save & test writes
+  `cannai_url` into `local_config.json` (a bare `192.168.1.50:3000` is accepted
+  and gets `http://`), probes `/api/health`, and shows whether the server
+  answered. **Use default** clears the saved value, and **Reload** re-reads
+  `local_config.json` (e.g. after editing it by hand). An environment
+  `CANNAAI_URL` still wins over the saved value and the panel says so.
 - `ACI_HOME` / `aci_home` — directory holding `aci.py`, `aci-photos.py`
   and `mcp/server.py` (default `~/ac-infinity-tools`)
 - `ACI_MCP_SERVER` / `aci_mcp_server` — snapshot MCP server path

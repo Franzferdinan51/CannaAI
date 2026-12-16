@@ -216,6 +216,7 @@ function isMuted(alert, mutedTypes) {
 }
 
 const GLYPHS = {
+  link: ['M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.4 4.5', 'M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.42-1.42'],
   leaf: ['M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z', 'M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12'],
   thermometer: ['M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z'],
   bell: ['M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9', 'M10.3 21a1.94 1.94 0 0 0 3.4 0'],
@@ -890,7 +891,128 @@ function ModelPicker({ state, onLoad, onSave }) {
   ] });
 }
 
-function OptionsPanel({ prefs, update, reset, alertTypes, modelState, onLoadModels, onSaveModel }) {
+// Connection to the user's own CannaAI backend: the address lives in
+// local_config.json next to the plugin, so anyone installing the plugin can
+// point it at their server without editing files by hand.
+function ConnectionEditor({ ctx }) {
+  const [connection, setConnection] = useState(null);
+  const [draft, setDraft] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const [notice, setNotice] = useState(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const data = await ctx.rest('/config', { timeoutMs: 15000 });
+      if (data && data.success !== false && data.connection) {
+        setConnection(data.connection);
+        setDraft(data.connection.savedUrl || '');
+      } else {
+        setLoadError((data && data.error) || 'Could not load connection settings');
+      }
+    } catch (err) {
+      setLoadError(err && err.message ? err.message : 'Could not load connection settings');
+    }
+    setLoading(false);
+  }, [ctx]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const save = useCallback(async (value) => {
+    setSaving(true);
+    setNotice(null);
+    try {
+      const res = await ctx.rest('/config', { method: 'POST', body: { cannaiUrl: value }, timeoutMs: 20000 });
+      if (res && res.success) {
+        const conn = res.connection || connection;
+        setConnection(conn);
+        setDraft((conn && conn.savedUrl) || '');
+        const probe = res.probe;
+        if (conn && conn.envOverride) {
+          setNotice({ kind: 'warn', text: 'Saved to local_config.json, but CANNAAI_URL is set in the environment and takes precedence.' });
+        } else if (!value.trim()) {
+          setNotice({ kind: 'ok', text: 'Cleared — using the default ' + ((conn && conn.cannaiUrl) || 'http://127.0.0.1:3000') });
+        } else if (probe && probe.reachable) {
+          setNotice({ kind: 'ok', text: 'Connected to ' + conn.cannaiUrl + ' (HTTP ' + probe.status + ')' });
+        } else {
+          setNotice({ kind: 'bad', text: 'Saved ' + conn.cannaiUrl + ', but it did not answer' + (probe && probe.error ? ': ' + probe.error : '') + ' — check the address and that CannaAI is running there.' });
+        }
+      } else {
+        setNotice({ kind: 'bad', text: (res && res.error) || 'Could not save the address' });
+      }
+    } catch (err) {
+      setNotice({ kind: 'bad', text: err && err.message ? err.message : 'Could not save the address' });
+    }
+    setSaving(false);
+  }, [ctx, connection]);
+
+  const sourceLabel = connection
+    ? (connection.source === 'env' ? 'from CANNAAI_URL (environment)'
+      : connection.source === 'config' ? 'saved in local_config.json'
+      : 'default — nothing saved yet')
+    : null;
+  const tone = notice && notice.kind === 'ok' ? '#34d399' : (notice && notice.kind === 'bad' ? '#f87171' : '#fbbf24');
+
+  return jsxs('div', { className: 'rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) p-3 space-y-2.5', children: [
+    jsx('p', { className: 'flex items-center gap-2 px-1 text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary)', children: [
+      jsx(Glyph, { name: 'link', className: 'h-3.5 w-3.5' }), 'CannaAI connection',
+    ] }),
+    jsx('p', { className: 'px-1 text-[11px] text-(--ui-text-secondary)', children: 'Address of your CannaAI backend. Leave empty for the local default (http://127.0.0.1:3000).' }),
+    loading ? jsx('p', { className: 'px-1 text-[11.5px] text-(--ui-text-tertiary)', children: 'Loading…' })
+      : loadError ? jsx('p', { className: 'px-1 text-[11.5px]', style: { color: '#f87171' }, children: loadError })
+      : jsxs('form', {
+        className: 'space-y-2',
+        onSubmit: (e) => { e.preventDefault(); void save(draft); },
+        children: [
+          jsx('input', {
+            type: 'text',
+            value: draft,
+            disabled: saving,
+            spellCheck: false,
+            autoComplete: 'off',
+            placeholder: 'http://192.168.1.50:3000',
+            'aria-label': 'CannaAI address',
+            onChange: (e) => setDraft(e.target.value),
+            className: 'w-full rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) px-2.5 py-1.5 text-[12px] text-(--ui-text-primary) outline-none focus:border-(--ui-accent) disabled:opacity-50',
+          }),
+          jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
+            jsx('button', {
+              type: 'submit',
+              disabled: saving,
+              className: 'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium text-(--ui-accent) disabled:opacity-50',
+              style: { ...accentTint, ...accentBorder },
+              children: saving ? 'Saving…' : 'Save & test',
+            }),
+            connection && connection.savedUrl ? jsx('button', {
+              type: 'button',
+              disabled: saving,
+              onClick: () => { void save(''); },
+              className: 'rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-primary) disabled:opacity-50',
+              children: 'Use default',
+            }) : null,
+            jsx('button', {
+              type: 'button',
+              disabled: saving,
+              onClick: () => { void load(); },
+              className: 'rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-primary) disabled:opacity-50',
+              children: 'Reload',
+            }),
+          ] }),
+          jsxs('div', { className: 'px-1 space-y-0.5', children: [
+            jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'In use: ' + ((connection && connection.cannaiUrl) || '—') + (sourceLabel ? ' · ' + sourceLabel : '') }),
+            connection && connection.envOverride ? jsx('p', { className: 'text-[11px]', style: { color: '#fbbf24' }, children: 'The CANNAAI_URL environment variable is set and overrides this setting.' }) : null,
+            connection && connection.configPath ? jsx('p', { className: 'text-[10.5px] text-(--ui-text-quaternary, var(--ui-text-tertiary))', children: 'Saved to ' + connection.configPath }) : null,
+          ] }),
+          notice ? jsx('p', { className: 'px-1 text-[11.5px]', style: { color: tone }, role: 'status', children: notice.text }) : null,
+        ],
+      }),
+  ] });
+}
+
+function OptionsPanel({ prefs, update, reset, alertTypes, modelState, ctx, onLoadModels, onSaveModel }) {
   const muted = prefs.mutedAlertTypes || [];
   const toggleMuted = (type) => {
     const next = muted.includes(type) ? muted.filter((t) => t !== type) : [...muted, type];
@@ -902,6 +1024,7 @@ function OptionsPanel({ prefs, update, reset, alertTypes, modelState, onLoadMode
     className: 'rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) p-3 space-y-2',
     children: [
       modelState ? jsx(ModelPicker, { state: modelState, onLoad: onLoadModels, onSave: onSaveModel }) : null,
+      ctx ? jsx(ConnectionEditor, { ctx }) : null,
       jsxs('div', { className: 'flex items-center justify-between px-1', children: [
         jsx('p', { className: 'flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary)', children: [
           jsx(Glyph, { name: 'sliders', className: 'h-3.5 w-3.5' }), 'Panel options',
@@ -2097,7 +2220,7 @@ function Page({ ctx, mounted }) {
       ],
     }),
 
-    optionsOpen ? jsx(OptionsPanel, { prefs, update, reset, alertTypes, modelState, onLoadModels: () => { void loadModels(false); }, onSaveModel: saveModel }) : null,
+    optionsOpen ? jsx(OptionsPanel, { prefs, update, reset, alertTypes, modelState, ctx, onLoadModels: () => { void loadModels(false); }, onSaveModel: saveModel }) : null,
 
     confirmClear ? jsxs('div', {
       className: 'rounded-xl border p-3.5 space-y-2',

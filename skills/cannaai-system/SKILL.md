@@ -47,6 +47,11 @@ Infinity controllers + Spectron camera — the eyes and hands) and the
   (pistils vs. pollen sacs) — do NOT re-crop from the 3840 px source with
   `vision_analyze`, which would be downscaled again. Report findings with the
   tile's pixel box.
+- Connection: the CannaAI address lives in `local_config.json` next to the
+  plugin and is editable from the panel's **Options → CannaAI connection**
+  (`GET/POST /config` on the plugin API; a bare `host:port` is accepted). If
+  the panel can't reach CannaAI, check that setting (and whether `CANNAAI_URL`
+  is overriding it) before blaming the backend.
 - Diagnosis of an existing photo: `cannaai_analyze` on a photo. A score-0 result carrying an
   "Unstructured AI response" issue means the model's reply could not be
   parsed — that is a parser event, NOT a plant verdict. Say so plainly
