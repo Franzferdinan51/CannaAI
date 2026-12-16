@@ -83,10 +83,6 @@ CODES: dict[str, tuple[bool, str]] = {
         True,
         "The scan needs a plant or photo the plugin could not get yet. Retry once CannaAI answers.",
     ),
-    "PLUGIN_ROUTE_MISSING": (
-        False,
-        "Hermes has not mounted this plugin's dashboard routes yet. Restart Hermes Desktop.",
-    ),
     "TIMEOUT": (True, "The request timed out. CannaAI is probably slow or asleep; retry."),
     "UNKNOWN": (True, "Unexpected failure. The message has the detail."),
 }
@@ -110,6 +106,17 @@ def plugin_error(code: str, message: str, hint: str | None = None, retryable: bo
         "hint": (hint or hint_for(code)),
         "retryable": retryable_for(code) if retryable is None else bool(retryable),
     }
+
+
+def hints_for(codes) -> list[str]:
+    """Distinct hints for a list of codes, order preserved (for a payload that
+    carries several failed calls). Unknown codes contribute the UNKNOWN hint once."""
+    out: list[str] = []
+    for code in codes or ():
+        hint = hint_for(code)
+        if hint not in out:
+            out.append(hint)
+    return out
 
 
 def code_for_status(status, *, auth: bool = False, redirect: bool = False, not_found_build: bool = False) -> str:
@@ -176,6 +183,7 @@ __all__ = [
     "CODES",
     "classify_exception",
     "classify_text",
+    "hints_for",
     "code_for_status",
     "hint_for",
     "plugin_error",

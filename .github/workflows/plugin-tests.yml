@@ -33,6 +33,12 @@ jobs:
         working-directory: tests
         run: python -m pytest -q
 
+      - name: Lint the desktop pane (no-undef)
+        run: |
+          # node --check only proves the file parses; no-undef catches a name used
+          # outside its scope, which is a render-time crash otherwise.
+          npx --yes eslint@9 desktop/plugin.js
+
       - name: Plain-python contract script (no pytest)
         run: python tests/test_plugin.py
 

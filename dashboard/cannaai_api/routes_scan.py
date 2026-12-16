@@ -437,7 +437,8 @@ def start_scan(payload: dict | None = Body(default=None)):
     # simultaneous POST /scan cannot both start a worker.
     with _scan_lock:
         if _scan_state.get("status") == "running" and _scan_state.get("scanning"):
-            return {"success": True, "scanning": True, "alreadyRunning": True, "jobId": _scan_state.get("jobId")}
+            return {"success": True, "scanning": True, "alreadyRunning": True, "jobId": _scan_state.get("jobId"),
+                    "code": "SCAN_IN_PROGRESS", "hint": _errors.hint_for("SCAN_IN_PROGRESS")}
         _scan_state.clear()
         _scan_state.update({
             "jobId": job_id,

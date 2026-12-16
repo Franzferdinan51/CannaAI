@@ -1524,7 +1524,8 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
     jsx(WebLinks, { webUrl }),
 
     Array.isArray(data.errors) && data.errors.length
-      ? jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Partial data: ' + data.errors.join('; ') })
+      ? jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Partial data: ' + data.errors.join('; ')
+          + (Array.isArray(data.errorHints) && data.errorHints.length ? ' — ' + data.errorHints[0] : '') })
       : null,
   ] });
 }
@@ -2558,7 +2559,8 @@ function Page({ ctx, mounted }) {
           children: [
             'Showing cached snapshot from ' + (fmtWhen(data.fetchedAt) || 'earlier'),
             data.staleReason ? ' · ' + data.staleReason : '',
-            unreachable ? ' · CannaAI did not answer the last refresh' : '',
+            unreachable ? ' · CannaAI did not answer the last refresh'
+              + (Array.isArray(data.errorHints) && data.errorHints.length ? ' — ' + data.errorHints[0] : '') : '',
           ],
         }) : null,
       ],

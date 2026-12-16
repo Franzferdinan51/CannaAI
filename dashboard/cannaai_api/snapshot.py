@@ -55,6 +55,7 @@ def _fetch_snapshot() -> dict:
     today_raw = results.get("today") if isinstance(results.get("today"), dict) else {}
     today_plants = ((today_raw.get("data") or {}).get("plants") if isinstance(today_raw.get("data"), dict) else None) or []
     plants = [_compact._compact_plant(p) for p in today_plants if isinstance(p, dict)] if today_plants else _compact._compact_plants(results.get("plants"))
+    codes = sorted({_errors.classify_text(e) for e in errors}) if errors else []
     return {
         "success": True,
         "url": _core._cannai_url(),
@@ -64,7 +65,8 @@ def _fetch_snapshot() -> dict:
         "healthEndpoint": health_ok,
         "stale": False,
         "errors": errors,
-        "errorCodes": sorted({_errors.classify_text(e) for e in errors}) if errors else [],
+        "errorCodes": codes,
+        "errorHints": _errors.hints_for(codes),
         "health": {
             "status": health.get("status"),
             "environment": health.get("environment"),
@@ -166,6 +168,7 @@ def _refresh_worker() -> None:
             previous = _core._cache.get("data")
         if not isinstance(previous, dict):
             previous = _core._load_disk_cache() or {}
+        codes = list(getattr(exc, "codes", None) or [_errors.classify_exception(exc)])
         fallback = {
             **previous,
             "success": True,
@@ -173,7 +176,8 @@ def _refresh_worker() -> None:
             "stale": True,
             "staleReason": str(exc)[:160],
             "errors": [f"snapshot: {str(exc)[:160]}"],
-            "errorCodes": list(getattr(exc, "codes", None) or [_errors.classify_exception(exc)]),
+            "errorCodes": codes,
+            "errorHints": _errors.hints_for(codes),
             "fetchedAt": previous.get("fetchedAt") or datetime.now(timezone.utc).isoformat(),
         }
         _core._log.warning("refresh failed url=%s error=%s", _core._cannai_url(), str(exc)[:300])
