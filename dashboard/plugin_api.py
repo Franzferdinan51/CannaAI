@@ -563,6 +563,12 @@ def _fetch_snapshot() -> dict:
             if error:
                 errors.append(f"{name}: {error}")
     health = results.get("health") if isinstance(results.get("health"), dict) else {}
+    # Reachability must not hinge on /api/health alone: an older CannaAI build
+    # without that route answers /api/plants, /api/grow/today, etc. happily, and
+    # the pane used to call it unreachable just because health 404'd.
+    health_ok = results.get("health") is not None
+    data_ok = any(results.get(name) is not None for name in ("today", "plants", "sensors", "alerts"))
+    reachable = health_ok or data_ok
     providers = health.get("providers") if isinstance(health.get("providers"), dict) else {}
     memory = health.get("memory") if isinstance(health.get("memory"), dict) else {}
     cache = health.get("analyzeCache") if isinstance(health.get("analyzeCache"), dict) else {}
@@ -575,7 +581,8 @@ def _fetch_snapshot() -> dict:
         "url": _cannai_url(),
         "webUrl": _cannai_web_url(),
         "fetchedAt": datetime.now(timezone.utc).isoformat(),
-        "reachable": results.get("health") is not None,
+        "reachable": reachable,
+        "healthEndpoint": health_ok,
         "stale": False,
         "errors": errors,
         "health": {

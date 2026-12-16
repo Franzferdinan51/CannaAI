@@ -1191,6 +1191,7 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
   const mutedCount = alerts.filter((a) => isMuted(a, mutedTypes) && !a.acknowledged).length;
 
   const latestPhoto = today.latestPhoto || null;
+  const photoAt = latestPhoto && latestPhoto.image && latestPhoto.image.capturedAt ? Date.parse(latestPhoto.image.capturedAt) : NaN;
   // Attach an analysis to the photo only when it is for the same plant —
   // otherwise an older diagnosis would read as an assessment of this image.
   const latestAnalysis = analyses.find((a) => {
@@ -1343,7 +1344,12 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
             jsx('p', { className: 'font-medium', children: latestPhoto.plantName }),
             jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: [latestPhoto.image.capturedAt ? fmtDate(latestPhoto.image.capturedAt) : null, latestPhoto.image.description].filter(Boolean).join(' · ') }),
             latestAnalysis ? jsxs('div', { className: 'rounded-lg border border-(--ui-stroke-tertiary) px-2.5 py-2 space-y-0.5', children: [
-              jsx('p', { className: 'text-[10px] uppercase tracking-wider text-(--ui-text-tertiary)', children: 'Recent analysis' + (typeof latestAnalysis.healthScore === 'number' ? ' · health ' + latestAnalysis.healthScore + '/100' : '') }),
+              jsx('p', { className: 'text-[10px] uppercase tracking-wider text-(--ui-text-tertiary)', children: (function () {
+                const analysedAt = latestAnalysis.createdAt ? Date.parse(latestAnalysis.createdAt) : NaN;
+                const before = !Number.isNaN(photoAt) && !Number.isNaN(analysedAt) && analysedAt < photoAt;
+                return (before ? 'Earlier analysis (before this photo)' : 'Recent analysis') +
+                  (typeof latestAnalysis.healthScore === 'number' ? ' · health ' + latestAnalysis.healthScore + '/100' : '');
+              })() }),
               jsx('p', { className: 'text-[12px] leading-snug break-words', children: latestAnalysis.diagnosis || latestAnalysis.summary || 'Analysis recorded' }),
             ] }) : null,
             jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Click the photo to open the lightbox.' }),
@@ -2239,7 +2245,28 @@ function Page({ ctx, mounted }) {
               key: t.id,
               role: 'tab',
               'aria-selected': tab === t.id,
+              'aria-controls': 'cannaai-tabpanel-' + t.id,
+              tabIndex: tab === t.id ? 0 : -1,
               onClick: () => setTab(t.id),
+              onKeyDown: (event) => {
+                const ids = ['overview', 'reports'];
+                const idx = ids.indexOf(tab);
+                let next = null;
+                if (event.key === 'ArrowRight') next = ids[(idx + 1) % ids.length];
+                else if (event.key === 'ArrowLeft') next = ids[(idx - 1 + ids.length) % ids.length];
+                else if (event.key === 'Home') next = ids[0];
+                else if (event.key === 'End') next = ids[ids.length - 1];
+                if (!next) return;
+                event.preventDefault();
+                setTab(next);
+                const el = event.currentTarget && event.currentTarget.parentElement
+                  ? event.currentTarget.parentElement.querySelectorAll('[role="tab"]')
+                  : null;
+                if (el) {
+                  const target = Array.prototype.find.call(el, (node) => node.getAttribute('aria-selected') === 'true');
+                  if (target && target.focus) target.focus();
+                }
+              },
               className: 'rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ' + (tab === t.id ? 'text-(--ui-accent)' : 'text-(--ui-text-tertiary) hover:text-(--ui-text-primary)'),
               style: tab === t.id ? accentTint : undefined,
               children: t.label,
@@ -2343,6 +2370,8 @@ function Page({ ctx, mounted }) {
       style: { borderColor: 'color-mix(in srgb, #fbbf24 40%, var(--ui-stroke-tertiary))', background: 'color-mix(in srgb, #fbbf24 6%, transparent)' },
       role: 'alertdialog',
       'aria-label': 'Confirm clearing alerts',
+      tabIndex: -1,
+      onKeyDown: (event) => { if (event.key === 'Escape') { event.preventDefault(); setConfirmClear(null); } },
       children: [
         jsx('p', { className: 'text-[12.5px] font-medium', children: 'Clear ' + (confirmClear === 'open' ? 'open alerts' : 'all alerts') + '?' }),
         jsx('p', { className: 'text-[11.5px] text-(--ui-text-secondary)', children: 'This removes them from CannaAI and cannot be undone.' }),
@@ -2396,11 +2425,11 @@ function Page({ ctx, mounted }) {
       : null,
 
     data && tab === 'reports'
-      ? jsx(HealthReportsTab, { data, webUrl: data.webUrl, prefs, update, scanState, onStartScan: startScan })
+      ? jsx('div', { id: 'cannaai-tabpanel-reports', role: 'tabpanel', 'aria-label': 'Health', children: jsx(HealthReportsTab, { data, webUrl: data.webUrl, prefs, update, scanState, onStartScan: startScan }) })
       : null,
 
     data && tab === 'overview'
-      ? jsx(Overview, {
+      ? jsx('div', { id: 'cannaai-tabpanel-overview', role: 'tabpanel', 'aria-label': 'Overview', children: jsx(Overview, {
           data,
           prefs,
           webUrl: data.webUrl,
@@ -2416,7 +2445,7 @@ function Page({ ctx, mounted }) {
           onQuickLog: quickLog,
           onOpenPhoto: setPhoto,
           focusTick,
-        })
+        }) })
       : null,
 
     photo ? jsx(Lightbox, { photo, onClose: () => setPhoto(null) }) : null,
