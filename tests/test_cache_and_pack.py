@@ -167,3 +167,49 @@ def test_plugin_declares_the_optional_pillow_dependency():
     assert "python_dependencies:" in text
     block = text.split("python_dependencies:", 1)[1].split("provides_tools:", 1)[0]
     assert "pillow" in block.lower(), block
+
+
+# ------------------------------------------------------------ health deltas
+
+
+def test_health_delta_is_computed_against_the_previous_snapshot(api):
+    data = {"plants": [{"id": "p1", "healthScore": 85}, {"id": "p2", "healthScore": 60}, {"id": "p3", "healthScore": 90}]}
+    previous = {"fetchedAt": "2026-12-16T04:00:00+00:00",
+                "plants": [{"id": "p1", "healthScore": 82}, {"id": "p2", "healthScore": 70}]}
+    api.snapshot._attach_health_deltas(data, previous)
+    by_id = {p["id"]: p for p in data["plants"]}
+    assert by_id["p1"]["healthDelta"] == 3
+    assert by_id["p1"]["healthDeltaFrom"] == "2026-12-16T04:00:00+00:00"
+    assert by_id["p2"]["healthDelta"] == -10
+    assert "healthDelta" not in by_id["p3"], "no previous score -> no invented delta"
+    assert data["healthDeltaAt"]
+
+
+def test_health_delta_is_absent_without_a_baseline(api):
+    data = {"plants": [{"id": "p1", "healthScore": 85}]}
+    api.snapshot._attach_health_deltas(data, None)
+    assert "healthDelta" not in data["plants"][0]
+    assert "healthDeltaAt" not in data
+
+    # A previous snapshot whose score was null/None must not count as 0.
+    api.snapshot._attach_health_deltas(data, {"plants": [{"id": "p1", "healthScore": None}]})
+    assert "healthDelta" not in data["plants"][0]
+    # Non-numeric current score: skipped, no crash.
+    api.snapshot._attach_health_deltas({"plants": [{"id": "p1", "healthScore": "n/a"}]},
+                                       {"plants": [{"id": "p1", "healthScore": 80}]})
+    # Malformed inputs are tolerated.
+    assert api.snapshot._attach_health_deltas({"plants": "nope"}, {"plants": []}) == {"plants": "nope"}
+    assert api.snapshot._attach_health_deltas({}, {}) == {}
+
+
+def test_refresh_worker_attaches_deltas_from_the_cache(api, monkeypatch):
+    new = {"reachable": True, "today": {}, "plants": [{"id": "p1", "healthScore": 88}], "alerts": [], "sensors": {}}
+    monkeypatch.setattr(api.snapshot, "_fetch_snapshot", lambda: new)
+    monkeypatch.setattr(api.core, "_save_disk_cache", lambda data: None)
+    with api.core._lock:
+        api.core._cache.update({"data": {"fetchedAt": "2026-12-16T05:00:00+00:00",
+                                        "plants": [{"id": "p1", "healthScore": 80}]},
+                                "at": 1.0, "refreshing": False, "generation": 0, "syncing": False})
+    api.snapshot._refresh_worker()
+    cached = api.core._cache["data"]
+    assert cached["plants"][0]["healthDelta"] == 8, cached["plants"][0]

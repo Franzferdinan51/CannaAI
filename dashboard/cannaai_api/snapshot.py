@@ -95,6 +95,37 @@ def _fetch_snapshot() -> dict:
     }
 
 
+def _attach_health_deltas(data: dict, previous: dict | None) -> dict:
+    """Compare each plant's health score with the previous snapshot's score.
+
+    `plant.healthDelta` is the change since the last refresh that had a score
+    (negative = worse), `healthDeltaFrom` the timestamp it was taken from.
+    Nothing is invented: without a previous numeric score no delta is added.
+    """
+    plants = data.get("plants")
+    if not isinstance(plants, list):
+        return data
+    prior = {}
+    if isinstance(previous, dict) and isinstance(previous.get("plants"), list):
+        for p in previous["plants"]:
+            if isinstance(p, dict) and p.get("id") and isinstance(p.get("healthScore"), (int, float)):
+                prior[p["id"]] = p["healthScore"]
+    when = previous.get("fetchedAt") if isinstance(previous, dict) else None
+    changed = False
+    for plant in plants:
+        if not isinstance(plant, dict):
+            continue
+        score, was = plant.get("healthScore"), prior.get(plant.get("id"))
+        if isinstance(score, (int, float)) and isinstance(was, (int, float)):
+            plant["healthDelta"] = round(score - was, 1)
+            if when:
+                plant["healthDeltaFrom"] = when
+            changed = True
+    if changed:
+        data["healthDeltaAt"] = datetime.now(timezone.utc).isoformat()
+    return data
+
+
 def _refresh_worker() -> None:
     with _core._lock:
         generation = int(_core._cache.get("generation") or 0)
@@ -108,8 +139,14 @@ def _refresh_worker() -> None:
         with _core._lock:
             if int(_core._cache.get("generation") or 0) != generation:
                 return  # invalidated mid-flight: this snapshot predates the change
+            previous_snapshot = _core._cache.get("data")
             _core._cache["data"] = data
             _core._cache["at"] = time.time()
+        # Deltas are computed against the snapshot we just replaced (or, after a
+        # restart, the one on disk) so 'health 85 (-4)' has a real baseline.
+        if not isinstance(previous_snapshot, dict):
+            previous_snapshot = _core._load_disk_cache()
+        _attach_health_deltas(data, previous_snapshot)
         _core._save_disk_cache(data)
         if data.get("reachable"):
             _core._log.info("refresh ok url=%s plants=%d alerts=%d health=%s", _core._cannai_url(),

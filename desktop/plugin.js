@@ -535,9 +535,11 @@ function TasksSection({ tasks, onComplete, onAdd, busy }) {
   ] });
 }
 
-function PlantCard({ plant, analysis, onJournal, onOpenPhoto, webUrl, busy }) {
+function PlantCard({ plant, analysis, onJournal, onOpenPhoto, onScan, webUrl, busy }) {
   const [open, setOpen] = useState(false);
   const score = typeof plant.healthScore === 'number' ? Math.max(0, Math.min(100, plant.healthScore)) : null;
+  // Change since the previous snapshot that had a score (never invented server-side).
+  const delta = typeof plant.healthDelta === 'number' && plant.healthDelta !== 0 ? plant.healthDelta : null;
   const age = typeof plant.age === 'number' ? plant.age : daysSince(plant.plantedDate);
   const img = Array.isArray(plant.images) && plant.images.length ? plant.images[0] : null;
   return jsxs('li', {
@@ -559,6 +561,12 @@ function PlantCard({ plant, analysis, onJournal, onOpenPhoto, webUrl, busy }) {
         }),
         jsxs('div', { className: 'flex items-center gap-2 shrink-0', children: [
           score != null ? jsx('span', { className: 'text-xs font-medium tabular-nums text-(--ui-text-secondary)', children: score + '/100' }) : null,
+          delta != null ? jsx('span', {
+            className: 'text-[10.5px] font-medium tabular-nums',
+            style: { color: delta > 0 ? '#34d399' : '#f87171' },
+            title: (delta > 0 ? 'up ' : 'down ') + Math.abs(delta) + ' since ' + (plant.healthDeltaFrom ? fmtWhen(plant.healthDeltaFrom) : 'the last check'),
+            children: (delta > 0 ? '+' : '') + delta,
+          }) : null,
           jsx(StatusDot, { tone: healthTone(plant.healthStatus, plant.healthScore) }),
           jsx('button', { type: 'button', onClick: () => setOpen((v) => !v), 'aria-label': 'Toggle plant details', className: 'grid h-6 w-6 place-items-center rounded-md text-(--ui-text-tertiary) hover:text-(--ui-text-primary)', children: jsx(Glyph, { name: 'chevron', className: 'h-3.5 w-3.5 transition-transform ' + (open ? 'rotate-90' : '') }) }),
         ] }),
@@ -588,6 +596,13 @@ function PlantCard({ plant, analysis, onJournal, onOpenPhoto, webUrl, busy }) {
         ] }) : jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'No vision analysis recorded for this plant yet.' }),
         plant.notes ? jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary) break-words', children: plant.notes }) : null,
         jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
+          onScan ? jsxs('button', {
+            type: 'button',
+            disabled: !!busy,
+            onClick: () => onScan(plant),
+            className: chipClass,
+            children: [jsx(Glyph, { name: 'camera', className: 'h-3 w-3' }), busy === 'scan:' + plant.id ? 'Starting…' : 'Scan this plant'],
+          }) : null,
           jsxs('button', {
             type: 'button',
             disabled: !!busy,
@@ -1277,7 +1292,7 @@ function OptionsPanel({ prefs, update, reset, alertTypes, modelState, ctx, onLoa
 
 // ------------------------------------------------------------ tabs
 
-function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck, onMute, onCompleteTask, onAddTask, onLogJournal, onQuickLog, onOpenPhoto, focusTick }) {
+function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck, onMute, onCompleteTask, onAddTask, onLogJournal, onQuickLog, onOpenPhoto, onScanPlant, focusTick }) {
   const health = data.health || {};
   const providers = health.providers || {};
   const sensors = Array.isArray(data.sensors) ? data.sensors : [];
@@ -1294,6 +1309,11 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
 
   const openAll = alerts.filter((a) => !a.acknowledged);
   const openAlerts = openAll;
+  // Three-state view: muted types used to vanish from the list entirely, so a
+  // grower could not check what had been silenced. Now they are their own view.
+  const mutedAlerts = alerts.filter((a) => isMuted(a, mutedTypes));
+  const mutedOpen = mutedAlerts.filter((a) => !a.acknowledged);
+  const ackedAlerts = alerts.filter((a) => a.acknowledged);
   const activePlants = plants.filter((p) => p.active !== false);
   const primarySensor = sensors.find((s) => typeof s.temperature === 'number' || typeof s.humidity === 'number') || sensors[0];
   const temp = typeof climate.temperature === 'number' ? climate.temperature : primarySensor && primarySensor.temperature;
@@ -1305,8 +1325,12 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
   const [criticalOnly, setCriticalOnly] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
-  let visibleAlerts = (alertView === 'open' ? openAll : alerts)
-    .filter((a) => prefs.showAcknowledged || !a.acknowledged || alertView === 'open');
+  const viewPool = alertView === 'open' ? openAll
+    : alertView === 'acked' ? ackedAlerts
+    : alertView === 'muted' ? mutedAlerts
+    : alerts;
+  let visibleAlerts = viewPool;
+  if (alertView === 'open') visibleAlerts = visibleAlerts.filter((a) => !isMuted(a, mutedTypes));
   if (criticalOnly) visibleAlerts = visibleAlerts.filter((a) => isCriticalSeverity(a.severity));
   const capped = expanded ? visibleAlerts : visibleAlerts.slice(0, prefs.alertsLimit);
 
@@ -1371,7 +1395,9 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
           count: openAll.length || undefined,
           children: jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
             jsx('div', { className: 'flex items-center gap-1 rounded-lg border border-(--ui-stroke-tertiary) p-0.5', children: [
-              { id: 'open', label: 'Open (' + openAlerts.length + ')' },
+              { id: 'open', label: 'Open (' + openAlerts.filter((a) => !isMuted(a, mutedTypes)).length + ')' },
+              { id: 'acked', label: 'Acked (' + ackedAlerts.length + ')' },
+              { id: 'muted', label: 'Muted (' + mutedAlerts.length + ')' },
               { id: 'all', label: 'All (' + alerts.length + ')' },
             ].map((tab) => jsx('button', {
               type: 'button',
@@ -1426,7 +1452,10 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
                   }) })
                 : null,
             ] })
-          : jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: alertView === 'open' ? 'No open alerts — everything is in range.' : 'No alerts reported.' }),
+          : jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: alertView === 'open' ? 'No open alerts — everything is in range.'
+            : alertView === 'acked' ? 'No acknowledged alerts yet.'
+            : alertView === 'muted' ? (mutedAlerts.length ? 'No muted alerts match this filter.' : 'Nothing is muted — use the type chips to silence a kind of alert.')
+            : 'No alerts reported.' }),
       ],
     }) : null,
 
@@ -1443,6 +1472,7 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
             analysis: analyses.find((a) => a.plantId === p.id) || null,
             onJournal: onQuickLog,
             onOpenPhoto,
+            onScan: onScanPlant,
             webUrl,
             busy,
           }, p.id || p.name)) })
@@ -2210,6 +2240,18 @@ function Page({ ctx, mounted }) {
     }
   }, [ctx, mounted, pollScan]);
 
+  // Scan one specific plant straight from its card: the plant bar's dropdown is
+  // no longer the only way to name a plant.
+  const scanPlantFromCard = useCallback(async (plant) => {
+    if (!plant || !plant.name) return;
+    beginBusy('scan:' + plant.id);
+    try {
+      await startScan({ plantName: plant.name, camera: 'main' });
+    } finally {
+      endBusy();
+    }
+  }, [startScan]);
+
   const scanRunning = !!(scanState.data && (scanState.data.status === 'running' || scanState.data.scanning));
 
   useEffect(() => {
@@ -2577,6 +2619,7 @@ function Page({ ctx, mounted }) {
           onLogJournal: logJournal,
           onQuickLog: quickLog,
           onOpenPhoto: setPhoto,
+          onScanPlant: scanPlantFromCard,
           focusTick,
         }) })
       : null,
