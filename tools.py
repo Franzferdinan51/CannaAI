@@ -31,6 +31,7 @@ import json
 import mimetypes
 import os
 import shutil
+import sys
 import subprocess
 import urllib.error
 import urllib.parse
@@ -87,10 +88,22 @@ def _aci_home() -> Path | None:
     return None
 
 
+def _python3() -> str:
+    """Interpreter for the AC Infinity / Spectron helper scripts.
+
+    Prefer a python3 on PATH (Homebrew, pyenv, conda) and fall back to
+    /usr/bin/python3 only when PATH has none — a hardcoded macOS path turned
+    every aci_*/spectron_* call into a spawn error on other setups."""
+    found = shutil.which("python3")
+    if found:
+        return found
+    return "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+
+
 def _aci_cmd() -> list[str] | None:
     home = _aci_home()
     if home:
-        return ["/usr/bin/python3", str(home / "aci.py")]
+        return [_python3(), str(home / "aci.py")]
     wrapper = Path.home() / "bin" / "aci"
     if wrapper.exists():
         return [str(wrapper)]
@@ -101,7 +114,7 @@ def _aci_cmd() -> list[str] | None:
 def _aci_photos_cmd() -> list[str] | None:
     home = _aci_home()
     if home and (home / "aci-photos.py").exists():
-        return ["/usr/bin/python3", str(home / "aci-photos.py")]
+        return [_python3(), str(home / "aci-photos.py")]
     wrapper = Path.home() / "bin" / "aci-photos"
     if wrapper.exists():
         return [str(wrapper)]
@@ -288,7 +301,7 @@ def spectron_snapshot(args, **kwargs) -> str:
                     "or aci_mcp_server in local_config.json.")
     # Minimal stdio JSON-RPC client: initialize, then one tools/call.
     proc = subprocess.Popen(
-        ["/usr/bin/python3", str(server)],
+        [_python3(), str(server)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
     try:
@@ -387,7 +400,7 @@ def _mcp_call(tool_name: str, arguments: dict | None = None, timeout: int = 330)
     if server is None:
         return None, "", "the ACI MCP server (mcp/server.py) was not found. Set ACI_MCP_SERVER or aci_mcp_server in local_config.json."
     proc = subprocess.Popen(
-        ["/usr/bin/python3", str(server)],
+        [_python3(), str(server)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
     try:
