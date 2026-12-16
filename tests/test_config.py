@@ -43,14 +43,14 @@ BAD_CASES = [
 
 @pytest.mark.parametrize("raw,expected", OK_CASES)
 def test_accepts_and_normalises(api, raw, expected):
-    url, err = api._normalize_cannai_url(raw)
+    url, err = api.urls._normalize_cannai_url(raw)
     assert err is None, (raw, err)
     assert url == expected
 
 
 @pytest.mark.parametrize("raw,fragment", BAD_CASES)
 def test_refuses_with_a_reason(api, raw, fragment):
-    url, err = api._normalize_cannai_url(raw)
+    url, err = api.urls._normalize_cannai_url(raw)
     if fragment is None:
         # A path prefix is legitimate and kept verbatim.
         assert err is None and url == raw, (url, err)
@@ -62,7 +62,7 @@ def test_refuses_with_a_reason(api, raw, fragment):
 def test_never_raises_on_hostile_input(api):
     for raw in ["\x00", "http://[", "://", "http://%s" % ("[" * 50), "http://a:b:c/", "http://👀.lan:3000"]:
         try:
-            api._normalize_cannai_url(raw)
+            api.urls._normalize_cannai_url(raw)
         except Exception as exc:  # noqa: BLE001
             pytest.fail(f"normalise raised on {raw!r}: {exc!r}")
 
@@ -72,70 +72,70 @@ def test_url_precedence_env_over_config_over_default(api, monkeypatch):
     monkeypatch.delenv("CANNAAI_URL", raising=False)
     monkeypatch.delenv("CANNAI_URL", raising=False)
     # Never depend on a real local_config.json sitting next to the plugin.
-    monkeypatch.setattr(api, "_config", lambda: {})
-    assert api._cannai_url() == "http://127.0.0.1:3000"
+    monkeypatch.setattr(api.core, "_config", lambda: {})
+    assert api.core._cannai_url() == "http://127.0.0.1:3000"
 
-    monkeypatch.setattr(api, "_config", lambda: {"cannai_url": "http://10.0.0.5:3000/"})
-    assert api._cannai_url() == "http://10.0.0.5:3000"
+    monkeypatch.setattr(api.core, "_config", lambda: {"cannai_url": "http://10.0.0.5:3000/"})
+    assert api.core._cannai_url() == "http://10.0.0.5:3000"
 
     monkeypatch.setenv("CANNAAI_URL", "http://10.0.0.6:3000")
-    assert api._cannai_url() == "http://10.0.0.6:3000"
+    assert api.core._cannai_url() == "http://10.0.0.6:3000"
     monkeypatch.delenv("CANNAAI_URL")
     monkeypatch.setenv("CANNAI_URL", "http://10.0.0.7:3000")
-    assert api._cannai_url() == "http://10.0.0.7:3000"
+    assert api.core._cannai_url() == "http://10.0.0.7:3000"
 
 
 def test_connection_state_reports_source(api, monkeypatch):
     monkeypatch.delenv("CANNAAI_URL", raising=False)
     monkeypatch.delenv("CANNAI_URL", raising=False)
-    monkeypatch.setattr(api, "_config", lambda: {})
-    state = api._connection_state()
+    monkeypatch.setattr(api.core, "_config", lambda: {})
+    state = api.urls._connection_state()
     assert state["source"] == "default" and state["cannaiUrl"] == "http://127.0.0.1:3000"
 
-    monkeypatch.setattr(api, "_config", lambda: {"cannai_url": "http://10.0.0.5:3000"})
-    state = api._connection_state()
+    monkeypatch.setattr(api.core, "_config", lambda: {"cannai_url": "http://10.0.0.5:3000"})
+    state = api.urls._connection_state()
     assert state["source"] == "config" and state["savedUrl"] == "http://10.0.0.5:3000"
 
     monkeypatch.setenv("CANNAAI_URL", "http://10.0.0.9:3000")
-    state = api._connection_state()
+    state = api.urls._connection_state()
     assert state["source"] == "env" and state["envOverride"] is True
 
 
 def test_private_json_write_is_atomic_and_0600(api, tmp_path):
     target = tmp_path / "nested" / "state.json"
-    api._write_private_json(target, {"a": 1})
+    api.core._write_private_json(target, {"a": 1})
     assert json.loads(target.read_text()) == {"a": 1}
     mode = stat.S_IMODE(os.stat(target).st_mode)
     assert mode == 0o600, oct(mode)
     # No temp files left behind, and a rewrite replaces the content in place.
     assert [p.name for p in target.parent.iterdir()] == ["state.json"]
-    api._write_private_json(target, {"a": 2})
+    api.core._write_private_json(target, {"a": 2})
     assert json.loads(target.read_text()) == {"a": 2}
     assert [p.name for p in target.parent.iterdir()] == ["state.json"]
 
 
 def test_private_json_write_leaves_original_intact_on_failure(api, tmp_path):
     target = tmp_path / "state.json"
-    api._write_private_json(target, {"ok": True})
+    api.core._write_private_json(target, {"ok": True})
 
     class Boom:
         def __init__(self):
             raise TypeError("not serialisable")
 
     with pytest.raises(Exception):
-        api._write_private_json(target, {"bad": Boom()})
+        api.core._write_private_json(target, {"bad": Boom()})
     assert json.loads(target.read_text()) == {"ok": True}
     assert sorted(p.name for p in tmp_path.iterdir()) == ["state.json"]
 
 
 def test_token_only_travels_over_https_or_loopback(api, monkeypatch):
     monkeypatch.setenv("CANNAAI_API_TOKEN", "secret-token")
-    assert api._auth_headers("http://100.88.161.36:3000/api/health") == {}, "clear-text LAN must not get the token"
-    assert api._auth_headers("http://grow.lan:3000/api/health") == {}
+    assert api.urls._auth_headers("http://100.88.161.36:3000/api/health") == {}, "clear-text LAN must not get the token"
+    assert api.urls._auth_headers("http://grow.lan:3000/api/health") == {}
     for url in ("https://canna.example.com/api/health", "http://127.0.0.1:3000/api/health",
                 "http://localhost:3000/api/health", "http://[::1]:3000/api/health"):
-        headers = api._auth_headers(url)
+        headers = api.urls._auth_headers(url)
         assert headers.get("Authorization") == "Bearer secret-token", url
         assert headers.get("X-CannaAI-API-Token") == "secret-token", url
     monkeypatch.delenv("CANNAAI_API_TOKEN")
-    assert api._auth_headers("https://canna.example.com") == {}
+    assert api.urls._auth_headers("https://canna.example.com") == {}

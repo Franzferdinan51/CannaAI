@@ -200,35 +200,35 @@ def main():
     _api_spec = _ilu.spec_from_file_location("cannaai_plugin_api", PLUGIN_DIR / "dashboard" / "plugin_api.py")
     _api = _ilu.module_from_spec(_api_spec)
     _api_spec.loader.exec_module(_api)
-    assert _api._normalize_cannai_url("192.168.1.50:3000") == ("http://192.168.1.50:3000", None)
-    assert _api._normalize_cannai_url("https://grow.example.com/") == ("https://grow.example.com", None)
-    assert _api._normalize_cannai_url("ftp://nope")[0] is None
-    assert _api._normalize_cannai_url("") == ("", None)
+    assert _api.urls._normalize_cannai_url("192.168.1.50:3000") == ("http://192.168.1.50:3000", None)
+    assert _api.urls._normalize_cannai_url("https://grow.example.com/") == ("https://grow.example.com", None)
+    assert _api.urls._normalize_cannai_url("ftp://nope")[0] is None
+    assert _api.urls._normalize_cannai_url("") == ("", None)
     with tempfile.TemporaryDirectory() as td:
-        orig_cfg, orig_probe = _api._CONFIG_PATH, _api._probe_cannai
-        _api._CONFIG_PATH = Path(td) / "local_config.json"
-        _api._probe_cannai = lambda url, timeout=4.0: {"reachable": True, "status": 200, "url": url + "/api/health"}
+        orig_cfg, orig_probe = _api.core._CONFIG_PATH, _api.urls._probe_cannai
+        _api.core._CONFIG_PATH = Path(td) / "local_config.json"
+        _api.urls._probe_cannai = lambda url, timeout=4.0: {"reachable": True, "status": 200, "url": url + "/api/health"}
         try:
-            _api._CONFIG_PATH.write_text(json.dumps({"aci_home": "/opt/aci"}))
-            res = _api.set_config({"cannaiUrl": "grow.lan:3000"})
+            _api.core._CONFIG_PATH.write_text(json.dumps({"aci_home": "/opt/aci"}))
+            res = _api.routes_config.set_config({"cannaiUrl": "grow.lan:3000"})
             assert res["success"] and res["connection"]["cannaiUrl"] == "http://grow.lan:3000", res
             assert res["probe"]["reachable"] is True, res
-            saved = json.loads(_api._CONFIG_PATH.read_text())
+            saved = json.loads(_api.core._CONFIG_PATH.read_text())
             assert saved["cannai_url"] == "http://grow.lan:3000", saved
             assert saved["aci_home"] == "/opt/aci", "other config keys must survive"
             # Clearing falls back to the default and drops the saved key.
-            res = _api.set_config({"cannaiUrl": ""})
-            assert res["success"] and "cannai_url" not in json.loads(_api._CONFIG_PATH.read_text()), res
+            res = _api.routes_config.set_config({"cannaiUrl": ""})
+            assert res["success"] and "cannai_url" not in json.loads(_api.core._CONFIG_PATH.read_text()), res
             # Bad schemes / missing fields are refused without touching the file.
-            assert _api.set_config({"cannaiUrl": "ftp://nope"})["success"] is False
-            assert _api.set_config({})["success"] is False
-            assert _api.get_config()["connection"]["cannaiUrl"]
+            assert _api.routes_config.set_config({"cannaiUrl": "ftp://nope"})["success"] is False
+            assert _api.routes_config.set_config({})["success"] is False
+            assert _api.routes_config.get_config()["connection"]["cannaiUrl"]
         finally:
-            _api._CONFIG_PATH, _api._probe_cannai = orig_cfg, orig_probe
-    assert _api._normalize_cannai_url("http://user:pw@grow.lan:3000")[1], "userinfo must be rejected"
-    assert _api._normalize_cannai_url("http://grow.lan:99999")[1], "out-of-range port must be rejected"
-    assert _api._normalize_cannai_url("http://[::1")[1], "malformed IPv6 must be rejected, not raise"
-    assert _api._normalize_cannai_url("grow.lan:3000\nrm -rf /")[1], "control characters must be rejected"
+            _api.core._CONFIG_PATH, _api.urls._probe_cannai = orig_cfg, orig_probe
+    assert _api.urls._normalize_cannai_url("http://user:pw@grow.lan:3000")[1], "userinfo must be rejected"
+    assert _api.urls._normalize_cannai_url("http://grow.lan:99999")[1], "out-of-range port must be rejected"
+    assert _api.urls._normalize_cannai_url("http://[::1")[1], "malformed IPv6 must be rejected, not raise"
+    assert _api.urls._normalize_cannai_url("grow.lan:3000\nrm -rf /")[1], "control characters must be rejected"
     print("connection config OK: normalise, save (keeps other keys), clear, refuse bad URL")
 
     # Defaults must be generic — no site-specific values in the repo copy.

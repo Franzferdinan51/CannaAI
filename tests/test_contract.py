@@ -36,3 +36,25 @@ def test_python_sources_compile():
     for rel in ("__init__.py", "tools.py", "dashboard/plugin_api.py", "dashboard/analysis_pack.py"):
         with tempfile.TemporaryDirectory() as td:
             py_compile.compile(str(ROOT / rel), cfile=str(Path(td) / "out.pyc"), doraise=True)
+
+
+def test_dashboard_api_splits_into_loadable_parts_under_host_prefix():
+    """plugin_api.py loads dashboard/cannaai_api/* under its own module name so
+    Hermes' plugin remount (api_module_names) swaps every part together."""
+    import importlib.util
+    import sys
+
+    name = "hermes_dashboard_plugin_cannaai_system"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "dashboard" / "plugin_api.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    parts = sorted(n for n in sys.modules if n.startswith(name + "__parts"))
+    assert parts, "no part modules were loaded"
+    leaf = {n.rsplit(".", 1)[-1] for n in parts}
+    leaf.discard("hermes_dashboard_plugin_cannaai_system__parts")  # the synthetic package itself
+    assert leaf == {"core", "compact", "urls", "snapshot", "routes_config", "routes_actions", "routes_scan"}, parts
+    paths = sorted(getattr(route, "path", "") for route in module.router.routes)
+    for expected in ("/ping", "/diagnostics", "/config", "/overview", "/scan", "/scan/status",
+                     "/alerts/clear", "/tasks", "/journal", "/ai/models"):
+        assert expected in paths, (expected, paths)

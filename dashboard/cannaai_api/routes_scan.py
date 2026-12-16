@@ -1,0 +1,447 @@
+"""Scan routes: POST /scan, GET /scan/status, the Hermes/CannaAI scan jobs, and GET /overview."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Body
+
+from . import core as _core  # noqa: F401
+from .core import *  # noqa: F401,F403
+from .snapshot import *  # noqa: F401,F403
+from .routes_actions import *  # noqa: F401,F403
+
+router = APIRouter()
+
+_SCAN_STATE_PATH = Path.home() / ".hermes" / "cache" / "cannaai-scans" / "latest-scan-job.json"
+_scan_lock = threading.Lock()
+_scan_state: dict = {"jobId": None, "status": "idle", "scanning": False}
+_scan_tools_mod = None
+_scan_tools_mod_lock = threading.Lock()
+
+
+def _load_scan_tools():
+    """Load the sibling plugin tools.py (same directory tree) once, lazily."""
+    global _scan_tools_mod
+    if _scan_tools_mod is not None:
+        return _scan_tools_mod
+    with _scan_tools_mod_lock:
+        if _scan_tools_mod is not None:
+            return _scan_tools_mod
+        import importlib.util
+        root = _core._PLUGIN_ROOT
+        tools_path = root / "tools.py"
+        spec = importlib.util.spec_from_file_location("hermes_cannaai_scan_tools", tools_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load tools.py at {tools_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _scan_tools_mod = mod
+        return mod
+
+
+_analysis_pack_mod = None
+_analysis_pack_mod_lock = threading.Lock()
+
+
+def _load_analysis_pack():
+    """Load the sibling dashboard/analysis_pack.py once, lazily."""
+    global _analysis_pack_mod
+    if _analysis_pack_mod is not None:
+        return _analysis_pack_mod
+    with _analysis_pack_mod_lock:
+        if _analysis_pack_mod is not None:
+            return _analysis_pack_mod
+        import importlib.util
+
+        module_path = _core._PLUGIN_ROOT / "dashboard" / "analysis_pack.py"
+        spec = importlib.util.spec_from_file_location("hermes_cannaai_analysis_pack", module_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load analysis_pack.py at {module_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _analysis_pack_mod = mod
+        return mod
+
+
+def _analysis_pack_for(chosen: str, sub_path: str | None) -> dict:
+    """Vision-ready derivatives of the captured still(s) for the Hermes-agent turn.
+
+    Done at scan time because Hermes downsizes whatever ``vision_analyze``
+    embeds to ``vision.embed_target_bytes`` (256 KiB default) and a 1568 px long
+    edge: pre-sized overview + native grid tiles already fit, so the model sees
+    full detail without a global config change. Never raises — a missing Pillow
+    or an unwritable directory is reported in the dict.
+    """
+    try:
+        mod = _load_analysis_pack()
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": f"analysis_pack unavailable: {exc}"}
+    try:
+        pack = mod.build_analysis_pack(chosen)
+    except Exception as exc:  # noqa: BLE001 - a derivative failure must not abort the scan
+        return {"available": False, "reason": f"analysis pack failed: {type(exc).__name__}: {exc}"}
+    # Under-canopy view only when it is a DIFFERENT file: an under-canopy capture
+    # (camera=sub) has chosen == sub_path, so it must not be packed twice and
+    # mislabelled as the canopy view.
+    if pack.get("available") and sub_path and str(Path(sub_path).resolve()) != str(Path(chosen).resolve()):
+        try:
+            pack["underCanopy"] = mod.build_analysis_pack(sub_path)
+        except Exception as exc:  # noqa: BLE001
+            pack["underCanopy"] = {"available": False, "reason": f"under-canopy pack failed: {type(exc).__name__}: {exc}"}
+    return pack
+
+
+
+def _persist_scan_state(state: dict) -> None:
+    try:
+        _write_private_json(_SCAN_STATE_PATH, state)
+    except Exception:
+        pass
+
+
+def _load_scan_state_from_disk() -> None:
+    if _scan_state.get("jobId") or _scan_state.get("status") not in (None, "idle"):
+        return
+    try:
+        saved = json.loads(_SCAN_STATE_PATH.read_text())
+        if isinstance(saved, dict) and saved.get("jobId"):
+            # Never resume a "running" job from a previous process; it cannot still be alive.
+            if saved.get("status") == "running":
+                saved["status"] = "error"
+                saved["scanning"] = False
+                saved["error"] = "Scan was interrupted when the backend restarted. Run the scan again."
+            with _scan_lock:
+                _scan_state.update(saved)
+    except Exception:
+        pass
+
+
+def _scan_public(state: dict) -> dict:
+    out = {k: v for k, v in state.items() if k != "result"}
+    if state.get("status") == "done" and isinstance(state.get("result"), dict):
+        out["result"] = state["result"]
+    return out
+
+
+def _run_hermes_scan_job(job_id: str, args: dict) -> None:
+    """Hermes analysis mode: capture fresh Spectron still(s) only; the active
+    Hermes agent analyzes them itself (whatever model the session is on)."""
+    started = time.time()
+    with _scan_lock:
+        _scan_state.update({
+            "jobId": job_id,
+            "status": "running",
+            "scanning": True,
+            "startedAt": _scan_state.get("startedAt"),
+            "plantName": args.get("plantName") or "",
+            "camera": args.get("camera") or "main",
+            "error": None,
+            "progress": "Hermes mode: capturing a fresh Spectron photo for your agent to analyze. This takes 1–5 minutes.",
+        })
+        _persist_scan_state(_scan_state)
+    try:
+        tools = _load_scan_tools()
+        structured, snap_text, snap_err = tools._spectron_snapshot_structured()
+        if snap_err:
+            raise RuntimeError("Spectron snapshot failed: " + str(snap_err)[:300])
+        camera = args.get("camera") or "main"
+        main_path = tools._extract_snapshot_path(structured, snap_text, "main")
+        sub_path = tools._extract_snapshot_path(structured, snap_text, "sub")
+        chosen = main_path if camera == "main" else sub_path
+        if not chosen:
+            raise RuntimeError("Spectron snapshot returned no " + camera + " photo path")
+        plant, active = tools._find_plant(args)
+        plant_name = (plant or {}).get("name") or args.get("plantName") or "tent"
+        # The Spectron main/sub cameras frame the whole grow space, not one pot.
+        # When the selected plant shares its location with other active plants,
+        # label the scan for the whole tent instead of one plant.
+        scan_scope = "single"
+        co_plants: list[str] = []
+        if isinstance(plant, dict) and plant.get("locationId"):
+            loc = plant.get("locationId")
+            names = sorted({str(p.get("name")) for p in active
+                            if p.get("locationId") == loc and p.get("name")})
+            if len(names) > 1:
+                scan_scope = "tent"
+                co_plants = names
+                plant_name = " + ".join(names)
+        elif not isinstance(plant, dict) and len(active) > 1:
+            names = sorted({str(p.get("name")) for p in active if p.get("name")})
+            if len(names) > 1:
+                scan_scope = "tent"
+                co_plants = names
+                plant_name = " + ".join(names)
+        temperature, humidity = tools._latest_environment()
+        analysis_pack = _analysis_pack_for(chosen, sub_path)
+        # Attach the fresh still to the plant as its primary photo — without
+        # this the pane's "Latest photo" card (CannaAI /api/grow/today picks a
+        # plant's isPrimary image first) stayed on the last CannaAI-model scan.
+        image_upload = {"skipped": True, "reason": "no plant matched this scan"}
+        if isinstance(plant, dict) and plant.get("id"):
+            try:
+                image_upload = tools._upload_plant_image(
+                    str(plant["id"]), Path(chosen),
+                    f"Spectron {camera} scan — {plant_name} — Hermes agent analysis pending")
+            except Exception as exc:  # noqa: BLE001 - the scan itself still succeeds
+                image_upload = {"success": False, "error": str(exc)[:200]}
+        report = {
+            "mode": "hermes-agent",
+            "capturedAt": datetime.now(timezone.utc).isoformat(),
+            "camera": camera,
+            "plantName": plant_name,
+            "scanScope": scan_scope,
+            "coPlants": co_plants,
+            "plant": ({"id": plant.get("id"), "name": plant.get("name"),
+                       "stage": plant.get("stage"), "strain": plant.get("strain")}
+                      if isinstance(plant, dict) else None),
+            "photos": {"main": main_path, "sub": sub_path, "chosen": chosen},
+            "analysisPack": analysis_pack,
+            "imageUpload": image_upload,
+            "environment": {"temperatureF": temperature, "humidity": humidity},
+            "requested": {
+                "leafSymptoms": args.get("leafSymptoms") or "",
+                "additionalNotes": args.get("additionalNotes") or "",
+            },
+            "instructions": ("Analyze the captured photo(s) with the current Hermes agent model; provide a detailed "
+                             "grower assessment. analysisPack holds vision-ready derivatives: overview (1568 px, under "
+                             "the embed budget) plus native-resolution grid tiles — use the tile(s) covering an apex "
+                             "node for node-level detail (pistils vs. pollen sacs)."),
+        }
+        report_dir = Path.home() / ".hermes" / "cache" / "cannaai-scans"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(report_dir, 0o700)
+        except OSError:
+            pass
+        report_path = report_dir / f"hermes-scan-{job_id}.json"
+        _write_private_json(report_path, report)
+        result = {
+            "success": True,
+            "agentAnalyze": True,
+            "provider": "hermes",
+            "model": "Hermes agent (current session model)",
+            "plant": {"name": plant_name},
+            "photo": {"main": main_path, "sub": sub_path, "chosen": chosen},
+            "analysisPack": analysis_pack,
+            "imageUpload": image_upload,
+            "environment": {"temperatureF": temperature, "humidity": humidity},
+            "summary": {
+                "diagnosis": "Awaiting analysis by the active Hermes agent",
+                "healthScore": None,
+                "severity": None,
+                "urgency": None,
+                "confidence": None,
+                "issues": [],
+            },
+            "report": report,
+            "fullReportPath": str(report_path),
+        }
+        with _scan_lock:
+            if _scan_state.get("jobId") not in (None, job_id):
+                return  # a newer job replaced this one
+            _log.info("scan done job=%s duration=%.1fs", job_id, time.time() - started)
+            _scan_state.update({
+                "status": "done",
+                "scanning": False,
+                "finishedAt": datetime.now(timezone.utc).isoformat(),
+                "durationSeconds": round(time.time() - started, 1),
+                "result": result,
+                "error": None,
+            })
+            _persist_scan_state(_scan_state)
+        _invalidate_cache()
+    except Exception as exc:  # noqa: BLE001
+        with _scan_lock:
+            if _scan_state.get("jobId") not in (None, job_id):
+                return  # a newer job replaced this one
+            _log.error("scan failed job=%s error=%s", job_id, str(exc)[:300])
+            _scan_state.update({
+                "status": "error",
+                "scanning": False,
+                "finishedAt": datetime.now(timezone.utc).isoformat(),
+                "durationSeconds": round(time.time() - started, 1),
+                "error": (str(exc).replace("HTTP ", "") or "scan failed")[:500],
+            })
+            _persist_scan_state(_scan_state)
+
+
+def _run_scan_job(job_id: str, args: dict) -> None:
+    started = time.time()
+    with _scan_lock:
+        _scan_state.update({
+            "jobId": job_id,
+            "status": "running",
+            "scanning": True,
+            "startedAt": _scan_state.get("startedAt"),
+            "plantName": args.get("plantName") or "",
+            "camera": args.get("camera") or "main",
+            "error": None,
+        })
+        progress = "Taking a fresh Spectron photo, then running CannaAI vision analysis. This usually takes 1–6 minutes."
+        _scan_state["progress"] = progress
+        _persist_scan_state(_scan_state)
+    try:
+        tools = _load_scan_tools()
+        raw = tools.cannaai_scan(args)
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parsed = None
+        if not isinstance(parsed, dict):
+            raise RuntimeError(str(raw)[:300] or "scan returned an unreadable response")
+        if not parsed.get("success"):
+            raise RuntimeError(str(parsed.get("error") or "scan failed")[:400])
+        with _scan_lock:
+            if _scan_state.get("jobId") not in (None, job_id):
+                return  # a newer job replaced this one
+            _log.info("scan done job=%s duration=%.1fs", job_id, time.time() - started)
+            _scan_state.update({
+                "status": "done",
+                "scanning": False,
+                "finishedAt": datetime.now(timezone.utc).isoformat(),
+                "durationSeconds": round(time.time() - started, 1),
+                "result": parsed,
+                "error": None,
+            })
+            _persist_scan_state(_scan_state)
+        _invalidate_cache()
+    except Exception as exc:  # noqa: BLE001
+        with _scan_lock:
+            if _scan_state.get("jobId") not in (None, job_id):
+                return  # a newer job replaced this one
+            _scan_state.update({
+                "status": "error",
+                "scanning": False,
+                "finishedAt": datetime.now(timezone.utc).isoformat(),
+                "durationSeconds": round(time.time() - started, 1),
+                "error": (str(exc).replace("HTTP ", "") or "scan failed")[:500],
+            })
+            _persist_scan_state(_scan_state)
+
+
+@router.post("/scan")
+def start_scan(payload: dict | None = Body(default=None)):
+    """Start a fresh Spectron + CannaAI analysis in the background; poll /scan/status."""
+    _load_scan_state_from_disk()
+    payload = payload if isinstance(payload, dict) else {}
+    camera = str(payload.get("camera") or "main").strip().lower()
+    if camera not in ("main", "sub"):
+        return {"success": False, "error": "camera must be 'main' or 'sub'"}
+    args: dict = {"camera": camera}
+    for key, max_len in (("plantName", 80), ("plantId", 80), ("leafSymptoms", 500),
+                         ("additionalNotes", 1000), ("model", 120), ("strain", 80), ("growthStage", 80)):
+        value = str(payload.get(key) or "").strip()
+        if value:
+            args[key] = value[:max_len]
+    job_id = "scan-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + os.urandom(2).hex()
+    # The running check and the reservation happen under ONE lock hold, so two
+    # simultaneous POST /scan cannot both start a worker.
+    with _scan_lock:
+        if _scan_state.get("status") == "running" and _scan_state.get("scanning"):
+            return {"success": True, "scanning": True, "alreadyRunning": True, "jobId": _scan_state.get("jobId")}
+        _scan_state.clear()
+        _scan_state.update({
+            "jobId": job_id,
+            "status": "running",
+            "scanning": True,
+            "startedAt": datetime.now(timezone.utc).isoformat(),
+            "plantName": args.get("plantName") or "",
+            "camera": camera,
+            "progress": "Starting scan…",
+            "error": None,
+        })
+        _persist_scan_state(_scan_state)
+    hermes_mode = _ai_mode_is_hermes()
+    target = _run_hermes_scan_job if hermes_mode else _run_scan_job
+    _log.info("scan start job=%s camera=%s mode=%s plant=%s", job_id, camera,
+              "hermes" if hermes_mode else "cannaai", args.get("plantName") or "-")
+    threading.Thread(target=target, args=(job_id, args), daemon=True, name="cannaai-scan").start()
+    return {"success": True, "scanning": True, "jobId": job_id}
+
+
+@router.get("/scan/status")
+def scan_status():
+    _load_scan_state_from_disk()
+    with _scan_lock:
+        state = dict(_scan_state)
+    if state.get("status") == "running" and state.get("startedAt"):
+        try:
+            started = datetime.fromisoformat(str(state["startedAt"]).replace("Z", "+00:00"))
+            state["elapsedSeconds"] = round((datetime.now(timezone.utc) - started).total_seconds(), 1)
+        except Exception:
+            pass
+    return {"success": True, **_scan_public(state)}
+
+
+@router.get("/overview")
+def overview():
+    with _lock:
+        data = _cache["data"]
+        at = _cache["at"]
+    fresh = data is not None and (time.time() - at) < _CACHE_TTL_S
+    if not fresh:
+        if data is None:
+            # Cold cache: ONE request performs the bounded synchronous fetch so
+            # the first paint has real data; concurrent first-paint requests wait
+            # for that one instead of each launching their own eight calls.
+            with _lock:
+                owner = not _cache.get("syncing")
+                if owner:
+                    _cache["syncing"] = True
+            if owner:
+                try:
+                    _refresh_worker()
+                finally:
+                    with _lock:
+                        _cache["syncing"] = False
+            else:
+                deadline = time.time() + _HTTP_TIMEOUT_S + 1.0
+                while time.time() < deadline:
+                    with _lock:
+                        if _cache["data"] is not None:
+                            break
+                    time.sleep(0.05)
+            with _lock:
+                data = _cache["data"]
+        else:
+            _start_refresh()
+    return {
+        **(data or {"success": True, "reachable": False, "errors": ["no data yet"]}),
+        "cached": fresh,
+        "refreshing": bool(_cache.get("refreshing")),
+        "cacheAgeSeconds": round(max(0.0, time.time() - (_cache.get("at") or time.time())), 1),
+    }
+
+__all__ = [
+    "_SCAN_STATE_PATH",
+    "__all__",
+    "_analysis_pack_for",
+    "_analysis_pack_mod",
+    "_analysis_pack_mod_lock",
+    "_load_analysis_pack",
+    "_load_scan_state_from_disk",
+    "_load_scan_tools",
+    "_persist_scan_state",
+    "_run_hermes_scan_job",
+    "_run_scan_job",
+    "_scan_lock",
+    "_scan_public",
+    "_scan_state",
+    "_scan_tools_mod",
+    "_scan_tools_mod_lock",
+    "overview",
+    "scan_status",
+    "start_scan",
+]

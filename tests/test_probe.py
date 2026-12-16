@@ -54,41 +54,41 @@ def server():
 def test_healthy_cannai_is_verified(api, server):
     url = server({"/api/health": (200, {"Content-Type": "application/json"},
                                  json.dumps({"success": True, "service": "cannaai"}).encode())})
-    res = api._probe_cannai(url)
+    res = api.urls._probe_cannai(url)
     assert res["reachable"] and res["verified"] is True and res["authRequired"] is False, res
     assert res["status"] == 200 and res["service"] == "cannaai", res
 
 
 def test_non_json_200_still_counts_as_answered(api, server):
     url = server({"/api/health": (200, {"Content-Type": "text/html"}, b"<html>hello</html>")})
-    res = api._probe_cannai(url)
+    res = api.urls._probe_cannai(url)
     assert res["reachable"] and res["verified"] is True, res
 
 
 @pytest.mark.parametrize("code", [401, 403])
 def test_auth_rejection_is_reported_as_auth_not_success(api, server, code):
     url = server({"/api/health": (code, {}, b"{}")})
-    res = api._probe_cannai(url)
+    res = api.urls._probe_cannai(url)
     assert res["reachable"] is True and res["authRequired"] is True, res
     assert "CANNAAI_API_TOKEN" in res["error"], res
 
 
 def test_older_build_without_health_falls_back_to_plants(api, server):
     url = server({"/api/plants": (200, {"Content-Type": "application/json"}, b'{"success":true,"data":[]}')})
-    res = api._probe_cannai(url)
+    res = api.urls._probe_cannai(url)
     assert res["reachable"] and res["verified"] is True, res
     assert "/api/plants" in res["url"] and "without /api/health" in res.get("note", ""), res
 
 
 def test_older_build_with_auth_on_plants(api, server):
     url = server({"/api/plants": (401, {}, b"{}")})
-    res = api._probe_cannai(url)
+    res = api.urls._probe_cannai(url)
     assert res["verified"] is True and res["authRequired"] is True and "CANNAAI_API_TOKEN" in res["error"], res
 
 
 def test_unrelated_server_is_reachable_but_not_verified(api, server):
     url = server({})
-    res = api._probe_cannai(url)
+    res = api.urls._probe_cannai(url)
     assert res["reachable"] is True and res["verified"] is False, res
     assert "does not look like CannaAI" in res["error"], res
 
@@ -96,7 +96,7 @@ def test_unrelated_server_is_reachable_but_not_verified(api, server):
 def test_redirect_is_refused_and_not_followed(api, server):
     other = server({"/api/health": (200, {"Content-Type": "application/json"}, b'{"service":"cannaai"}')})
     url = server({"/api/health": (302, {"Location": other + "/api/health"}, b"")})
-    res = api._probe_cannai(url)
+    res = api.urls._probe_cannai(url)
     assert res["reachable"] is True and res["verified"] is False, res
     assert "redirect" in res["error"].lower(), res
     assert res["status"] == 302, res
@@ -110,7 +110,7 @@ def test_nothing_listening_is_reachable_false(api):
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
-    res = api._probe_cannai(f"http://127.0.0.1:{port}", timeout=1.0)
+    res = api.urls._probe_cannai(f"http://127.0.0.1:{port}", timeout=1.0)
     assert res["reachable"] is False and res["verified"] is False and res["error"], res
 
 
@@ -135,10 +135,10 @@ def test_probe_never_forwards_the_token_off_box(api, server, monkeypatch):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        api._probe_cannai(f"http://127.0.0.1:{srv.server_address[1]}")
+        api.urls._probe_cannai(f"http://127.0.0.1:{srv.server_address[1]}")
         assert seen.get("auth") == "Bearer tok-123", seen
         # A non-loopback http address gets no Authorization header from _auth_headers.
-        assert api._auth_headers("http://grow.lan:3000/api/health") == {}
+        assert api.urls._auth_headers("http://grow.lan:3000/api/health") == {}
     finally:
         srv.shutdown()
         srv.server_close()

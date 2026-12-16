@@ -12,54 +12,54 @@ from PIL import Image
 
 
 def _reset_cache(api):
-    with api._lock:
-        api._cache.update({"data": None, "at": 0.0, "refreshing": False, "generation": 0, "syncing": False})
+    with api.core._lock:
+        api.core._cache.update({"data": None, "at": 0.0, "refreshing": False, "generation": 0, "syncing": False})
 
 
 def test_invalidate_bumps_generation_and_clears_data(api):
     _reset_cache(api)
-    api._cache["data"] = {"reachable": True}
-    api._cache["at"] = 123.0
-    before = api._cache["generation"]
-    api._invalidate_cache()
-    assert api._cache["data"] is None and api._cache["at"] == 0.0
-    assert api._cache["generation"] == before + 1
+    api.core._cache["data"] = {"reachable": True}
+    api.core._cache["at"] = 123.0
+    before = api.core._cache["generation"]
+    api.core._invalidate_cache()
+    assert api.core._cache["data"] is None and api.core._cache["at"] == 0.0
+    assert api.core._cache["generation"] == before + 1
 
 
 def test_inflight_refresh_cannot_commit_a_pre_mutation_snapshot(api, monkeypatch):
     """A refresh that started before an invalidation must not publish its data."""
     _reset_cache(api)
-    monkeypatch.setattr(api, "_save_disk_cache", lambda data: None)
+    monkeypatch.setattr(api.snapshot, "_save_disk_cache", lambda data: None)
     monkeypatch.setattr(api, "_clear_disk_cache", lambda: None, raising=False)
 
     def fetch():
         # The mutation (e.g. a config change) lands while this fetch is in flight.
-        api._invalidate_cache()
+        api.core._invalidate_cache()
         return {"reachable": True, "today": {"ok": 1}, "plants": [{"id": "p"}], "alerts": [], "sensors": {}}
 
-    monkeypatch.setattr(api, "_fetch_snapshot", fetch)
-    api._refresh_worker()
-    assert api._cache["data"] is None, "stale snapshot committed after invalidation"
+    monkeypatch.setattr(api.snapshot, "_fetch_snapshot", fetch)
+    api.snapshot._refresh_worker()
+    assert api.core._cache["data"] is None, "stale snapshot committed after invalidation"
 
 
 def test_refresh_commits_when_generation_is_unchanged(api, monkeypatch):
     _reset_cache(api)
-    monkeypatch.setattr(api, "_save_disk_cache", lambda data: None)
+    monkeypatch.setattr(api.snapshot, "_save_disk_cache", lambda data: None)
     payload = {"reachable": True, "today": {"ok": 1}, "plants": [{"id": "p"}], "alerts": [], "sensors": {}}
-    monkeypatch.setattr(api, "_fetch_snapshot", lambda: payload)
-    api._refresh_worker()
-    assert api._cache["data"] == payload
-    assert api._cache["at"] > 0
-    assert api._cache["refreshing"] is False
+    monkeypatch.setattr(api.snapshot, "_fetch_snapshot", lambda: payload)
+    api.snapshot._refresh_worker()
+    assert api.core._cache["data"] == payload
+    assert api.core._cache["at"] > 0
+    assert api.core._cache["refreshing"] is False
 
 
 def test_total_outage_falls_back_to_disk_cache(api, monkeypatch):
     _reset_cache(api)
-    monkeypatch.setattr(api, "_fetch_snapshot", lambda: {"reachable": False, "errors": ["boom"]})
+    monkeypatch.setattr(api.snapshot, "_fetch_snapshot", lambda: {"reachable": False, "errors": ["boom"]})
     saved = {"reachable": True, "today": {"old": 1}, "plants": [{"id": "p"}]}
-    monkeypatch.setattr(api, "_load_disk_cache", lambda: saved, raising=False)
-    api._refresh_worker()
-    data = api._cache["data"]
+    monkeypatch.setattr(api.snapshot, "_load_disk_cache", lambda: saved, raising=False)
+    api.snapshot._refresh_worker()
+    data = api.core._cache["data"]
     assert data and data.get("stale") is True and data.get("reachable") is False, data
 
 
