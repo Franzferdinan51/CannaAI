@@ -1,9 +1,14 @@
-// Minimal lint for the desktop pane: `no-undef` only.
+// Lint for the desktop pane: undefined names and hook rules.
 //
-// `node --check` validates syntax alone, so a reference to a variable that does
-// not exist in its scope ships green and throws at render time (a real bug of
-// that class — `scanHint` used inside DiagnosticsPanel, where it was never
-// declared — reached a branch before this config existed).
+// Two real bugs reached branches without this:
+//  - `scanHint` referenced inside DiagnosticsPanel, where it is not declared
+//    (a render-time ReferenceError; node --check is syntax-only);
+//  - a useMemo() placed AFTER `if (!data) return null` in the status-bar chip,
+//    which is React error #310 ("rendered more hooks than during the previous
+//    render") the moment the first payload arrives.
+// The second one is why react-hooks is here: no-undef cannot see it.
+import reactHooks from "eslint-plugin-react-hooks";
+
 export default [
   {
     files: ["desktop/plugin.js"],
@@ -36,6 +41,10 @@ export default [
         queueMicrotask: "readonly",
       },
     },
-    rules: { "no-undef": "error" },
+    plugins: { "react-hooks": reactHooks },
+    rules: {
+      "no-undef": "error",
+      "react-hooks/rules-of-hooks": "error",
+    },
   },
 ];

@@ -392,6 +392,11 @@ function StatusChip({ ctx, mounted }) {
     return () => { clearInterval(timer); off(); offChip(); };
   }, [load]);
 
+  // Read once per snapshot instead of on every host re-render. The hook MUST sit
+  // above the `if (!data) return null` below: a hook after an early return runs on
+  // the second render but not the first, which is React error #310 ("rendered more
+  // hooks than during the previous render") and crashed the status bar chip.
+  const prefs = useMemo(() => loadPrefs(), [data]);
   if (!data) return null;
   const today = data.today || {};
   const sensors = Array.isArray(data.sensors) ? data.sensors : [];
@@ -399,8 +404,6 @@ function StatusChip({ ctx, mounted }) {
   const climate = today.climate || {};
   const temp = typeof climate.temperature === 'number' ? climate.temperature : primary.temperature;
   const humidity = typeof climate.humidity === 'number' ? climate.humidity : primary.humidity;
-  // Read once per snapshot instead of on every host re-render.
-  const prefs = useMemo(() => loadPrefs(), [data]);
   const muted = prefs.mutedAlertTypes || [];
   const alerts = Array.isArray(data.alerts) ? data.alerts : [];
   const open = alerts.filter((a) => !a.acknowledged);
