@@ -1693,11 +1693,18 @@ function Page({ ctx, mounted }) {
       const photo = result.photo || {};
       const env = result.environment || {};
       const req = (result.report && result.report.requested) || {};
+      const pack = result.analysisPack || (result.report && result.report.analysisPack) || {};
       const lines = [
         'Hermes scan captured fresh Spectron photo(s) for ' + ((result.plant && result.plant.name) || job.plantName || 'the tent') + ' (' + (job.camera || 'main') + ' view). You are the analysis model for this scan — analyze the photo yourself now with your current model.',
         'Do NOT call cannaai_scan or cannaai_analyze (they would re-run CannaAI\'s LM Studio model). Instead call vision_analyze directly on the captured image file(s), inspect the pixels yourself, and use read-only CannaAI sensor tools if helpful.',
         photo.chosen ? 'Chosen photo: ' + photo.chosen : null,
         photo.main || photo.sub ? 'Captured photos: main=' + (photo.main || 'none') + ' · sub=' + (photo.sub || 'none') : null,
+        pack.overview && pack.overview.path ? 'Analysis pack overview (1568 px, already under the vision embed budget — no downscale): ' + pack.overview.path : null,
+        (Array.isArray(pack.tiles) && pack.tiles.length) ? 'Analysis pack tiles (native-resolution grid ' + ((pack.grid && pack.grid.cols) || '?') + 'x' + ((pack.grid && pack.grid.rows) || '?') + ', each under the embed budget): ' + pack.tiles.map(function (t) { return t.path + ' [box ' + (t.box || []).join(',') + ']'; }).join(' · ') : null,
+        (pack.underCanopy && pack.underCanopy.overview && pack.underCanopy.overview.path) ? 'Under-canopy overview: ' + pack.underCanopy.overview.path : null,
+        (pack.exposure && pack.exposure.warning) ? 'Exposure warning (main): ' + pack.exposure.warning : null,
+        (pack.underCanopy && pack.underCanopy.exposure && pack.underCanopy.exposure.warning) ? 'Exposure warning (under-canopy): ' + pack.underCanopy.exposure.warning : null,
+        'Read the overview for the whole-canopy verdict. For anything at node level (pistils vs. pollen sacs, underside pests) call vision_analyze on the tile(s) covering that area — tiles are native resolution, so they keep full detail. Mention tile boxes when you report a node finding.',
         (env.temperatureF != null || env.humidity != null) ? 'Environment at capture: ' + (env.temperatureF != null ? env.temperatureF + ' °F' : 'temp n/a') + ' · ' + (env.humidity != null ? env.humidity + '% RH' : 'RH n/a') : null,
         req.leafSymptoms ? 'Grower-reported symptoms: ' + req.leafSymptoms : null,
         req.additionalNotes ? 'Additional notes: ' + req.additionalNotes : null,

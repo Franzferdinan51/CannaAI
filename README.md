@@ -49,6 +49,35 @@ live tent temp/RH, runs CannaAI vision analysis with the currently
 selected model, attaches the photo to the plant, saves the analysis, and
 returns the full structured report (plus a saved JSON report path).
 
+## Hermes-agent scan: analysis pack
+
+In Hermes-agent scan mode the pane captures the Spectron still(s) and hands
+the turn to the active Hermes agent instead of CannaAI's LM Studio model.
+The agent reads photos through `vision_analyze`, which downsizes whatever it
+embeds to `vision.embed_target_bytes` (256 KiB default) and a 1568 px long
+edge — a 3840x2160 Spectron frame arrives at ~960x540 and node-level detail
+(pistils vs. pollen sacs) is gone.
+
+So the scan writes an **analysis pack** next to the photo
+(`<photo dir>/analysis-pack/`) — `dashboard/analysis_pack.py`:
+
+- `<stem>-overview.jpg` — long edge 1568 px, JPEG quality walked down until it
+  fits the 256 KiB budget (measured 247 KB at q68 on a real frame, so it is
+  never downscaled by Hermes).
+- `<stem>-r{row}c{col}.jpg` — a 4x3 grid of **native-resolution** tiles
+  (960x720 each, 85-250 KB, under the same budget). One tile on an apex node
+  keeps 1:1 pixels, which is what makes a sex check possible.
+- `exposure` — clipped-highlight fraction; a blown-out under-canopy frame was
+  measured at 8% clipped vs. 0.6% on a normal canopy frame, and is flagged in
+  the pack (`warning`) instead of being analyzed silently.
+- Under-canopy frames get their own pack under `analysisPack.underCanopy`.
+
+The manifest (paths, tile boxes in original pixels, sizes, exposure) is in the
+scan report JSON and in the prompt handed to the agent, which tells it to read
+the overview for the canopy verdict and zoom the tiles for node-level calls.
+Derivatives stay inside the stock Hermes budget, so no global `vision.*`
+config change is needed and history stays cheap.
+
 ## Hermes Desktop pane
 
 The pane (`desktop/plugin.js`) proxies through `dashboard/plugin_api.py`

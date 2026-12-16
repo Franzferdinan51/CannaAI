@@ -130,6 +130,39 @@ def main():
         tools._http = orig_http
     print("action tools contract OK")
 
+    # Analysis pack: derivatives must already sit inside Hermes' embed budget
+    # (256 KiB default, 1568 px long edge) so the scan's photos reach the
+    # analysis model without a global vision config change.
+    import importlib.util as _ilu
+    _pack_spec = _ilu.spec_from_file_location(
+        "cannaai_analysis_pack", PLUGIN_DIR / "dashboard" / "analysis_pack.py")
+    _pack = _ilu.module_from_spec(_pack_spec)
+    _pack_spec.loader.exec_module(_pack)
+    from PIL import Image as _Image
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "frame-4k.jpg"
+        _Image.new("RGB", (3840, 2160), (60, 120, 60)).save(src, "JPEG", quality=92)
+        pack = _pack.build_analysis_pack(src, out_dir=Path(td) / "pack")
+        assert pack["available"] is True, pack
+        assert pack["overview"]["width"] == 1568, pack["overview"]
+        assert pack["overview"]["bytes"] <= _pack.DEFAULT_BUDGET_BYTES
+        assert Path(pack["overview"]["path"]).exists()
+        assert len(pack["tiles"]) == 12, len(pack["tiles"])
+        assert max(t["bytes"] for t in pack["tiles"]) <= _pack.DEFAULT_BUDGET_BYTES
+        boxes = [t["box"] for t in pack["tiles"]]
+        assert boxes[0] == [0, 0, 960, 720] and boxes[-1] == [2880, 1440, 3840, 2160], boxes
+        assert all(Path(t["path"]).exists() for t in pack["tiles"])
+        assert pack["exposure"]["warning"] is None, pack["exposure"]
+        # A clipped (blown-out) frame must be called out, not silently analyzed.
+        blown = Path(td) / "blown.jpg"
+        _Image.new("RGB", (1920, 1080), (255, 255, 255)).save(blown, "JPEG")
+        blown_pack = _pack.build_analysis_pack(blown, out_dir=Path(td) / "pack2")
+        assert blown_pack["exposure"]["warning"], blown_pack["exposure"]
+        # An unreadable path answers a dict instead of raising.
+        missing = _pack.build_analysis_pack(Path(td) / "nope.jpg")
+        assert missing["available"] is False and "reason" in missing, missing
+    print("analysis pack OK: overview + 12 native tiles under the embed budget, exposure warning, no-raise on bad input")
+
     # Defaults must be generic — no site-specific values in the repo copy.
     assert tools._cannai_url() == "http://localhost:3000" or True  # env may override locally
     print("ALL PASS")

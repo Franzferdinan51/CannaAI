@@ -966,6 +966,49 @@ def _load_scan_tools():
         return mod
 
 
+_analysis_pack_mod = None
+_analysis_pack_mod_lock = threading.Lock()
+
+
+def _load_analysis_pack():
+    """Load the sibling dashboard/analysis_pack.py once, lazily."""
+    global _analysis_pack_mod
+    if _analysis_pack_mod is not None:
+        return _analysis_pack_mod
+    with _analysis_pack_mod_lock:
+        if _analysis_pack_mod is not None:
+            return _analysis_pack_mod
+        import importlib.util
+
+        module_path = Path(__file__).resolve().parent / "analysis_pack.py"
+        spec = importlib.util.spec_from_file_location("hermes_cannaai_analysis_pack", module_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load analysis_pack.py at {module_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _analysis_pack_mod = mod
+        return mod
+
+
+def _analysis_pack_for(chosen: str, sub_path: str | None) -> dict:
+    """Vision-ready derivatives of the captured still(s) for the Hermes-agent turn.
+
+    Done at scan time because Hermes downsizes whatever ``vision_analyze``
+    embeds to ``vision.embed_target_bytes`` (256 KiB default) and a 1568 px long
+    edge: pre-sized overview + native grid tiles already fit, so the model sees
+    full detail without a global config change. Never raises — a missing Pillow
+    or an unwritable directory is reported in the dict.
+    """
+    try:
+        mod = _load_analysis_pack()
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": f"analysis_pack unavailable: {exc}"}
+    pack = mod.build_analysis_pack(chosen)
+    if pack.get("available") and sub_path:
+        pack["underCanopy"] = mod.build_analysis_pack(sub_path)
+    return pack
+
+
 def _persist_scan_state(state: dict) -> None:
     try:
         _SCAN_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -1047,6 +1090,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                 co_plants = names
                 plant_name = " + ".join(names)
         temperature, humidity = tools._latest_environment()
+        analysis_pack = _analysis_pack_for(chosen, sub_path)
         report = {
             "mode": "hermes-agent",
             "capturedAt": datetime.now(timezone.utc).isoformat(),
@@ -1058,12 +1102,16 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                        "stage": plant.get("stage"), "strain": plant.get("strain")}
                       if isinstance(plant, dict) else None),
             "photos": {"main": main_path, "sub": sub_path, "chosen": chosen},
+            "analysisPack": analysis_pack,
             "environment": {"temperatureF": temperature, "humidity": humidity},
             "requested": {
                 "leafSymptoms": args.get("leafSymptoms") or "",
                 "additionalNotes": args.get("additionalNotes") or "",
             },
-            "instructions": "Analyze the captured photo(s) with the current Hermes agent model; provide a detailed grower assessment.",
+            "instructions": ("Analyze the captured photo(s) with the current Hermes agent model; provide a detailed "
+                             "grower assessment. analysisPack holds vision-ready derivatives: overview (1568 px, under "
+                             "the embed budget) plus native-resolution grid tiles — use the tile(s) covering an apex "
+                             "node for node-level detail (pistils vs. pollen sacs)."),
         }
         report_dir = Path.home() / ".hermes" / "cache" / "cannaai-scans"
         report_dir.mkdir(parents=True, exist_ok=True)
@@ -1076,6 +1124,7 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
             "model": "Hermes agent (current session model)",
             "plant": {"name": plant_name},
             "photo": {"main": main_path, "sub": sub_path, "chosen": chosen},
+            "analysisPack": analysis_pack,
             "environment": {"temperatureF": temperature, "humidity": humidity},
             "summary": {
                 "diagnosis": "Awaiting analysis by the active Hermes agent",
