@@ -38,6 +38,7 @@ for each other and run together in production:
 | `cannaai_add_task` | Add a grow task |
 | `cannaai_complete_task` | Mark a grow task complete |
 | `cannaai_log_journal` | Log a watering / feeding / observation entry |
+| `cannaai_record_verdict` | Record your own assessment on a plant's analysis timeline (`POST /api/plants/<id>/analyses`) |
 
 Reads are free. The one equipment control write is gated because it
 changes real grow hardware — see the bundled skill for the operating
@@ -48,6 +49,35 @@ still (canopy `main` or under-canopy `sub`), pulls the target plant and
 live tent temp/RH, runs CannaAI vision analysis with the currently
 selected model, attaches the photo to the plant, saves the analysis, and
 returns the full structured report (plus a saved JSON report path).
+
+## Hermes-agent scan: analysis pack
+
+In Hermes-agent scan mode the pane captures the Spectron still(s) and hands
+the turn to the active Hermes agent instead of CannaAI's LM Studio model.
+The agent reads photos through `vision_analyze`, which downsizes whatever it
+embeds to `vision.embed_target_bytes` (256 KiB default) and a 1568 px long
+edge — a 3840x2160 Spectron frame arrives at ~960x540 and node-level detail
+(pistils vs. pollen sacs) is gone.
+
+So the scan writes an **analysis pack** next to the photo
+(`<photo dir>/analysis-pack/`) — `dashboard/analysis_pack.py`:
+
+- `<stem>-overview.jpg` — long edge 1568 px, JPEG quality walked down until it
+  fits the 256 KiB budget (measured 247 KB at q68 on a real frame, so it is
+  never downscaled by Hermes).
+- `<stem>-r{row}c{col}.jpg` — a 4x3 grid of **native-resolution** tiles
+  (960x720 each, 85-250 KB, under the same budget). One tile on an apex node
+  keeps 1:1 pixels, which is what makes a sex check possible.
+- `exposure` — clipped-highlight fraction; a blown-out under-canopy frame was
+  measured at 8% clipped vs. 0.6% on a normal canopy frame, and is flagged in
+  the pack (`warning`) instead of being analyzed silently.
+- Under-canopy frames get their own pack under `analysisPack.underCanopy`.
+
+The manifest (paths, tile boxes in original pixels, sizes, exposure) is in the
+scan report JSON and in the prompt handed to the agent, which tells it to read
+the overview for the canopy verdict and zoom the tiles for node-level calls.
+Derivatives stay inside the stock Hermes budget, so no global `vision.*`
+config change is needed and history stays cheap.
 
 ## Hermes Desktop pane
 
@@ -91,8 +121,44 @@ environment variables or a `local_config.json` next to the plugin code
 (copy `local_config.example.json`; it is git-ignored):
 
 - `CANNAI_URL` / `cannai_url` — CannaAI backend base URL
-  (default `http://localhost:3000`)
+  (default `http://localhost:3000`). Easiest: open the panel's **Options** and
+  type the address under **CannaAI connection** — Save & test writes
+  `cannai_url` into `local_config.json` (a bare `192.168.1.50:3000` is accepted
+  and gets `http://`), probes `/api/health`, and shows whether the server
+  answered. **Use default** clears the saved value, and **Reload** re-reads
+  `local_config.json` (e.g. after editing it by hand). An environment
+  `CANNAAI_URL` still wins over the saved value and the panel says so.
 - `ACI_HOME` / `aci_home` — directory holding `aci.py`, `aci-photos.py`
   and `mcp/server.py` (default `~/ac-infinity-tools`)
 - `ACI_MCP_SERVER` / `aci_mcp_server` — snapshot MCP server path
   (default `<ACI_HOME>/mcp/server.py`)
+
+### Optional: Pillow (vision analysis pack)
+
+The Hermes-agent scan writes an analysis pack (1568 px overview + native grid
+tiles under Hermes' 256 KiB vision budget) when **Pillow** is importable by the
+plugin host's Python (it is on the stock Hermes install). Without Pillow the
+scan still runs and the prompt says the pack is unavailable and to analyze the
+original photo directly.
+
+## Security
+
+- **Token**: `CANNAAI_API_TOKEN` (or `CANNAI_API_TOKEN`) from the environment — Hermes injects `.env` — or a
+  0600 file at `~/.hermes/secrets/cannaai_api_token`. The token is never logged, never returned by an
+  endpoint and never written into `local_config.json`.
+- **Transport rule**: the token is sent over `https://` anywhere, or over plain `http://` only to loopback.
+  For a plain-http LAN/Tailscale CannaAI the plugin refuses to send it and the probe says so; an owner who
+  trusts that network can opt in with `CANNAAI_TRUST_PLAINTEXT_TOKEN=1` (optionally
+  `CANNAAI_TRUST_PLAINTEXT_HOSTS=host:port,host2`).
+- **Write routes**: `/config`, `/alerts/*`, `/tasks*`, `/journal`, `/ai/models` and `/scan` only accept
+  loopback, RFC1918, link-local and Tailscale (`100.64.0.0/10`) clients; anything else gets HTTP 403 with a
+  `REMOTE_WRITE_BLOCKED` code. Override for an unusual deployment with `CANNAAI_ALLOW_REMOTE_WRITES=1`.
+- **Probe** never follows a redirect, so the token cannot be forwarded to whatever host answers.
+
+### Live updates
+
+The pane opens a WebSocket at the plugin's `/events` route (the same channel the bundled kanban plugin uses) and
+receives an `overview` snapshot and `scan` state changes as they happen, so a finished scan appears without
+waiting for a poll tick. The upgrade goes through the host's canonical WebSocket gates (`_ws_auth_ok` and
+`_ws_request_is_allowed`); an older host or a host that refuses the upgrade simply leaves the pane on its
+existing timers — the REST poll stays as a safety net and skips ticks while the socket is delivering.

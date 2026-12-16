@@ -1,2 +1,4 @@
 local_config.json
 __pycache__/
+.pytest_cache/
+*.pyc

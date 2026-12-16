@@ -38,6 +38,20 @@ Infinity controllers + Spectron camera — the eyes and hands) and the
   `GET /scan/status` on the plugin API); when the job finishes the pane
   submits a hidden chat prompt with the full report path so the agent
   reads the report and breaks it down.
+- Hermes-agent scan mode (pane → "Hermes" analysis model): the scan writes an
+  **analysis pack** at `<photo dir>/analysis-pack/` and lists it in the report
+  and the prompt (`analysisPack`): an overview JPEG at 1568 px and a 4x3 grid of
+  native-resolution tiles, both already inside Hermes' 256 KiB embed budget, plus
+  an `exposure.warning` when the frame is blown out. Read the overview for the
+  canopy verdict; zoom the tile(s) covering an apex node for node-level detail
+  (pistils vs. pollen sacs) — do NOT re-crop from the 3840 px source with
+  `vision_analyze`, which would be downscaled again. Report findings with the
+  tile's pixel box.
+- Connection: the CannaAI address lives in `local_config.json` next to the
+  plugin and is editable from the panel's **Options → CannaAI connection**
+  (`GET/POST /config` on the plugin API; a bare `host:port` is accepted). If
+  the panel can't reach CannaAI, check that setting (and whether `CANNAAI_URL`
+  is overriding it) before blaming the backend.
 - Diagnosis of an existing photo: `cannaai_analyze` on a photo. A score-0 result carrying an
   "Unstructured AI response" issue means the model's reply could not be
   parsed — that is a parser event, NOT a plant verdict. Say so plainly
@@ -63,3 +77,14 @@ Infinity controllers + Spectron camera — the eyes and hands) and the
   several deficiencies), never a flat call from color alone.
 - Never invent a reading. If a sensor is offline or a chamber reports
   no probe data, say exactly that.
+
+## Recording your verdict after a Hermes-mode scan
+
+A Hermes-mode scan uploads the photo but CannaAI does not know your reading until
+you record it. After you reply with the assessment, call:
+
+    cannaai_record_verdict(plant_id, health_score, diagnosis, urgency, confidence, issues, recommendations, scan_id)
+
+It POSTs to `/api/plants/<id>/analyses` and lands the result on the plant timeline,
+health trend and `/api/grow/today` (provider `hermes-agent`). Needs a CannaAI build
+with that route (404 means older build — say so rather than retrying blindly).

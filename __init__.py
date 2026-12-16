@@ -48,6 +48,8 @@ _TOOLS = [
      "Complete a CannaAI task"),
     ("cannaai_log_journal", "CANNAI_LOG_JOURNAL", "cannaai_log_journal",
      "Add a growth journal entry"),
+    ("cannaai_record_verdict", "CANNAI_RECORD_VERDICT", "cannaai_record_verdict",
+     "Record an assessment on a plant's analysis timeline"),
 ]
 
 

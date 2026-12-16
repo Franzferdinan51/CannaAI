@@ -1,0 +1,6 @@
+# Dev/test dependencies for the Hermes CannaAI System plugin.
+#   python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+#   (cd tests && ../.venv/bin/python -m pytest -q)
+pytest>=8
+pillow>=10
+fastapi>=0.110

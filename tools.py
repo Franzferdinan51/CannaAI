@@ -28,9 +28,11 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import mimetypes
 import os
 import shutil
+import sys
 import subprocess
 import urllib.error
 import urllib.parse
@@ -52,9 +54,89 @@ def _local_config() -> dict:
     return {}
 
 
+_URL_KEYS = ("cannai_url", "cannaai_url", "url")
+_DEFAULT_URL = "http://127.0.0.1:3000"
+
+
 def _cannai_url() -> str:
-    url = os.environ.get("CANNAI_URL") or _local_config().get("cannai_url")
-    return (url or "http://localhost:3000").rstrip("/")
+    """Effective CannaAI base URL. Same precedence as dashboard/plugin_api.py:
+    CANNAAI_URL | CANNAI_URL  >  local_config.json  >  default."""
+    env = (os.environ.get("CANNAAI_URL") or os.environ.get("CANNAI_URL") or "").strip()
+    if env:
+        return env.rstrip("/")
+    cfg = _local_config()
+    for key in _URL_KEYS:
+        value = str(cfg.get(key) or "").strip()
+        if value:
+            return value.rstrip("/")
+    return _DEFAULT_URL
+
+
+_TRUST_PLAINTEXT_ENV = ("CANNAAI_TRUST_PLAINTEXT_TOKEN", "CANNAAI_TRUST_PLAINTEXT")
+
+
+def _api_token() -> str:
+    """The CannaAI API token, from env or a 0600 secrets file.
+
+    Order: CANNAAI_API_TOKEN (or CANNAI_API_TOKEN) in the environment — which is
+    how Hermes' .env is injected — then ~/.hermes/secrets/cannaai_api_token.
+    The value is never logged, never returned in an API payload and never
+    written into local_config.json.
+    """
+    for key in ("CANNAAI_API_TOKEN", "CANNAI_API_TOKEN"):
+        value = (os.environ.get(key) or "").strip()
+        if value:
+            return value
+    try:
+        path = Path.home() / ".hermes" / "secrets" / "cannaai_api_token"
+        if path.is_file():
+            return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _plaintext_token_allowed(url: str) -> bool:
+    """Opt-in for sending the token over plain http:// to a host the owner trusts.
+
+    Off by default: the token is for https and loopback only. An owner who runs
+    CannaAI behind Tailscale on plain http can set CANNAAI_TRUST_PLAINTEXT_TOKEN=1
+    (optionally with CANNAAI_TRUST_PLAINTEXT_HOSTS="host:port,host2" to name the
+    hosts; unset means any host).
+    """
+    if not any((os.environ.get(k) or "").strip().lower() in ("1", "true", "yes", "on") for k in _TRUST_PLAINTEXT_ENV):
+        return False
+    allowed = (os.environ.get("CANNAAI_TRUST_PLAINTEXT_HOSTS") or "").strip().lower()
+    if not allowed:
+        return True
+    try:
+        netloc = urllib.parse.urlsplit(url).netloc.lower()
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except Exception:  # noqa: BLE001
+        return False
+    names = {part.strip() for part in allowed.split(",") if part.strip()}
+    return netloc in names or host in names
+
+
+def _auth_headers(url: str = "") -> dict:
+    """Bearer headers for CannaAI, only over a channel that can carry them.
+
+    The token goes out for https anywhere and for plain http only to this
+    machine — never in clear text across a LAN/Tailscale hop unless the owner
+    explicitly opted in (CANNAAI_TRUST_PLAINTEXT_TOKEN=1).
+    """
+    token = _api_token()
+    if not token:
+        return {}
+    target = url or _cannai_url()
+    try:
+        parts = urllib.parse.urlsplit(target)
+        scheme, host = parts.scheme, (parts.hostname or "").lower()
+    except Exception:  # noqa: BLE001 - an unparsable URL gets no credentials
+        return {}
+    if scheme == "https" or host in ("localhost", "127.0.0.1", "::1") or _plaintext_token_allowed(target):
+        return {"Authorization": f"Bearer {token}", "X-CannaAI-API-Token": token}
+    return {}
 
 
 def _aci_home() -> Path | None:
@@ -69,10 +151,22 @@ def _aci_home() -> Path | None:
     return None
 
 
+def _python3() -> str:
+    """Interpreter for the AC Infinity / Spectron helper scripts.
+
+    Prefer a python3 on PATH (Homebrew, pyenv, conda) and fall back to
+    /usr/bin/python3 only when PATH has none — a hardcoded macOS path turned
+    every aci_*/spectron_* call into a spawn error on other setups."""
+    found = shutil.which("python3")
+    if found:
+        return found
+    return "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+
+
 def _aci_cmd() -> list[str] | None:
     home = _aci_home()
     if home:
-        return ["/usr/bin/python3", str(home / "aci.py")]
+        return [_python3(), str(home / "aci.py")]
     wrapper = Path.home() / "bin" / "aci"
     if wrapper.exists():
         return [str(wrapper)]
@@ -83,7 +177,7 @@ def _aci_cmd() -> list[str] | None:
 def _aci_photos_cmd() -> list[str] | None:
     home = _aci_home()
     if home and (home / "aci-photos.py").exists():
-        return ["/usr/bin/python3", str(home / "aci-photos.py")]
+        return [_python3(), str(home / "aci-photos.py")]
     wrapper = Path.home() / "bin" / "aci-photos"
     if wrapper.exists():
         return [str(wrapper)]
@@ -133,9 +227,12 @@ def _http(method: str, path: str, body: dict | None = None, timeout: int = 60):
     """One HTTP call to the CannaAI backend. Returns (status, parsed-or-text)."""
     url = _cannai_url() + path
     data = None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", **_auth_headers(url)}
     if body is not None:
-        data = json.dumps(body).encode()
+        try:
+            data = json.dumps(body, default=str).encode()
+        except Exception as e:  # noqa: BLE001 - never raise into the agent loop
+            return 0, f"could not encode request body: {type(e).__name__}: {e}"
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
@@ -249,7 +346,10 @@ def spectron_sensors(args, **kwargs) -> str:
 
 
 def spectron_photos(args, **kwargs) -> str:
-    days = int(args.get("days") or 1)
+    try:
+        days = int(args.get("days") or 1)
+    except (TypeError, ValueError):
+        return _err("days must be a whole number between 1 and 31")
     argv = ["--days", str(max(1, min(days, 31)))]
     if args.get("download_dir"):
         argv += ["--download", str(Path(str(args["download_dir"])).expanduser())]
@@ -267,7 +367,7 @@ def spectron_snapshot(args, **kwargs) -> str:
                     "or aci_mcp_server in local_config.json.")
     # Minimal stdio JSON-RPC client: initialize, then one tools/call.
     proc = subprocess.Popen(
-        ["/usr/bin/python3", str(server)],
+        [_python3(), str(server)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
     try:
@@ -293,7 +393,8 @@ def spectron_snapshot(args, **kwargs) -> str:
         if not msg:
             return _err("snapshot MCP server closed the stream")
         result = msg.get("result") or {}
-        texts = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
+        texts = [c.get("text", "") for c in result.get("content", [])
+                 if isinstance(c, dict) and c.get("type") == "text"]
         return _clip("\n".join(texts) or json.dumps(result, default=str))
     except Exception as e:
         return _err(f"spectron_snapshot failed: {type(e).__name__}: {e}")
@@ -315,7 +416,13 @@ def aci_set_port(args, **kwargs) -> str:
         return _err("controller and port are required")
     argv = ["set", controller, str(port)]
     if args.get("level") is not None:
-        argv += ["--level", str(int(args["level"]))]
+        try:
+            level = int(args["level"])
+        except (TypeError, ValueError):
+            return _err("level must be a whole number (e.g. 5)")
+        if level < 0 or level > 10:
+            return _err("level must be between 0 and 10")
+        argv += ["--level", str(level)]
     elif args.get("on"):
         argv += ["--on"]
     elif args.get("off"):
@@ -359,7 +466,7 @@ def _mcp_call(tool_name: str, arguments: dict | None = None, timeout: int = 330)
     if server is None:
         return None, "", "the ACI MCP server (mcp/server.py) was not found. Set ACI_MCP_SERVER or aci_mcp_server in local_config.json."
     proc = subprocess.Popen(
-        ["/usr/bin/python3", str(server)],
+        [_python3(), str(server)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
     try:
@@ -424,16 +531,35 @@ def _extract_snapshot_path(structured: dict | None, text: str, camera: str) -> s
     return None
 
 
+# Why the last _find_plant / _latest_environment came back empty — cleared on a
+# good lookup, read by the scan job so "no plant found" can say what happened
+# instead of silently scanning "the tent".
+_plants_lookup_error: str = ""
+_environment_lookup_error: str = ""
+
+
 def _find_plant(args: dict) -> tuple[dict | None, list[dict]]:
+    global _plants_lookup_error
+    _plants_lookup_error = ""
     status, data = _http("GET", "/api/plants", timeout=30)
     plants: list[dict] = []
-    if status and status < 400 and isinstance(data, dict):
+    if not status:
+        _plants_lookup_error = f"could not reach CannaAI at {_cannai_url()}: {str(data)[:160]}"
+    elif status >= 400:
+        _plants_lookup_error = f"GET /api/plants returned HTTP {status}: {str(data)[:160]}"
+    elif not isinstance(data, dict):
+        _plants_lookup_error = f"GET /api/plants returned an unexpected body ({type(data).__name__})"
+    else:
         payload = data.get("data") if isinstance(data.get("data"), dict) else data
         raw = payload.get("plants") if isinstance(payload, dict) else None
         if not isinstance(raw, list) and isinstance(data.get("data"), list):
             raw = data.get("data")
         if isinstance(raw, list):
             plants = [p for p in raw if isinstance(p, dict)]
+        if not plants:
+            _plants_lookup_error = ("GET /api/plants answered but returned no plant list "
+                                    "(older CannaAI build or a changed response shape)" if not isinstance(raw, list)
+                                    else "CannaAI reports no plants")
     active = [p for p in plants if p.get("isActive", p.get("active", True)) is not False]
     wanted_id = str(args.get("plantId") or "").strip()
     wanted_name = str(args.get("plantName") or "").strip().lower()
@@ -450,8 +576,17 @@ def _find_plant(args: dict) -> tuple[dict | None, list[dict]]:
 
 
 def _latest_environment() -> tuple[float | None, float | None]:
+    global _environment_lookup_error
+    _environment_lookup_error = ""
     status, data = _http("GET", "/api/sensors/data/latest", timeout=30)
-    if not status or status >= 400 or not isinstance(data, dict):
+    if not status:
+        _environment_lookup_error = f"sensor endpoint unreachable at {_cannai_url()}"
+        return None, None
+    if status >= 400:
+        _environment_lookup_error = f"GET /api/sensors/data/latest returned HTTP {status}"
+        return None, None
+    if not isinstance(data, dict):
+        _environment_lookup_error = "GET /api/sensors/data/latest returned an unexpected body"
         return None, None
     payload = data.get("data") if isinstance(data.get("data"), dict) else {}
     for sensor in payload.values():
@@ -476,18 +611,24 @@ def _upload_plant_image(plant_id: str, image_path: Path, description: str) -> di
     except Exception as e:
         return {"success": False, "error": f"could not read photo: {e}"}
     parts: list[bytes] = []
+
+    def clean(value: str) -> str:
+        """A CR/LF or a quote in a header value would corrupt the multipart body."""
+        return str(value).replace("\r", " ").replace("\n", " ").replace('"', "'")[:500]
+
     def field(name: str, value: str):
-        parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").encode())
+        parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{clean(value)}\r\n").encode())
     field("description", description[:500])
     field("type", "overview")
     field("isPrimary", "true")
-    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{image_path.name}\"\r\nContent-Type: {mime}\r\n\r\n").encode() + raw + b"\r\n")
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{clean(image_path.name)}\"\r\nContent-Type: {mime}\r\n\r\n").encode() + raw + b"\r\n")
     parts.append(f"--{boundary}--\r\n".encode())
     body = b"".join(parts)
     url = _cannai_url() + "/api/plants/" + urllib.parse.quote(plant_id, safe="") + "/images"
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "Accept": "application/json",
+        **_auth_headers(url),
     })
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
@@ -553,7 +694,9 @@ def cannaai_scan(args, **kwargs) -> str:
         humidity = args.get("humidity")
 
     mime = mimetypes.guess_type(image_path.name)[0] or "image/jpeg"
-    data_url = f"data:{mime};base64," + base64.b64encode(image_path.read_bytes()).decode()
+    photo_bytes = base64.b64encode(image_path.read_bytes())
+    photo_size = image_path.stat().st_size  # snapshot now: the file may vanish mid-POST
+    data_url = f"data:{mime};base64," + photo_bytes.decode()
     body: dict = {
         "plantImage": data_url,
         "leafSymptoms": (args.get("leafSymptoms") or "").strip() or "No symptoms specified",
@@ -675,7 +818,7 @@ def cannaai_scan(args, **kwargs) -> str:
             "scanId": scan_id,
             "capturedAt": now.isoformat(),
             "camera": camera,
-            "photo": {"path": str(image_path), "bytes": image_path.stat().st_size,
+            "photo": {"path": str(image_path), "bytes": photo_size,
                       "underCanopyPath": str(under_canopy_path) if under_canopy_path else None,
                       "underCanopyNote": under_canopy_note},
             "plant": plant_out,
@@ -691,7 +834,7 @@ def cannaai_scan(args, **kwargs) -> str:
         "scanId": scan_id,
         "capturedAt": now.isoformat(),
         "camera": camera,
-        "photo": {"mainPath": image_path_str, "path": str(image_path), "bytes": image_path.stat().st_size,
+        "photo": {"mainPath": image_path_str, "path": str(image_path), "bytes": photo_size,
                   "underCanopyPath": str(under_canopy_path) if under_canopy_path else None},
         "underCanopyNote": under_canopy_note,
         "plant": plant_out,
@@ -775,6 +918,18 @@ def cannaai_analyze(args, **kwargs) -> str:
     return _clip(json.dumps(data, default=str)) if not isinstance(data, str) else _clip(data)
 
 
+_URGENCIES = ("none", "low", "moderate", "high", "critical")
+
+
+def _clip_json(value, limit: int) -> str:
+    """A JSON-or-str shorthand for one list entry, clipped to `limit` chars."""
+    try:
+        text = json.dumps(value, default=str, sort_keys=True)
+    except Exception:  # noqa: BLE001
+        text = str(value)
+    return text[:limit]
+
+
 def _mutate_tool(method: str, path: str, body: dict | None = None, timeout: int = 30) -> str:
     status, data = _http(method, path, body=body, timeout=timeout)
     if status == 0:
@@ -833,6 +988,88 @@ def cannaai_log_journal(args, **kwargs) -> str:
     if args.get("plantId"):
         body["plantId"] = str(args.get("plantId"))
     return _mutate_tool("POST", "/api/actions", body)
+
+
+def cannaai_record_verdict(args, **kwargs) -> str:
+    """Record an external agent's plant assessment on CannaAI's timeline.
+
+    POST /api/plants/<id>/analyses — the write half the Hermes-agent scan was
+    missing: without it the plant's newest analysis stayed the last LM Studio
+    run and /api/grow/today never showed the agent's reading.
+    """
+    plant_id = str(args.get("plant_id") or "").strip()
+    if not plant_id:
+        return _err("plant_id is required — call cannaai_plants to get the plant's id")
+    if plant_id in (".", ".."):
+        # quote(safe="") leaves '.' alone, and /api/plants/../analyses normalises
+        # to a different route on the server.
+        return _err("plant_id must be the plant's id, not '.' or '..'")
+    diagnosis = str(args.get("diagnosis") or "").strip()
+    score_raw = args.get("health_score")
+    score = None
+    if score_raw is not None and score_raw != "":
+        if isinstance(score_raw, bool):
+            return _err("health_score must be a number between 0 and 100, not true/false")
+        try:
+            score = float(score_raw)
+        except (TypeError, ValueError):
+            return _err("health_score must be a number between 0 and 100")
+        if not math.isfinite(score) or not 0 <= score <= 100:
+            return _err("health_score must be between 0 and 100")
+    if not diagnosis and score is None:
+        return _err("give a diagnosis and/or a health_score (0-100) so the record is useful")
+    body: dict = {"provider": "hermes-agent"}
+    if diagnosis:
+        body["diagnosis"] = diagnosis[:8000]
+    if score is not None:
+        body["healthScore"] = score
+    urgency = str(args.get("urgency") or "").strip().lower()
+    if urgency:
+        if urgency not in _URGENCIES:
+            return _err("urgency must be one of: " + ", ".join(_URGENCIES))
+        body["urgency"] = urgency
+    conf_raw = args.get("confidence")
+    if conf_raw is not None and conf_raw != "":
+        if isinstance(conf_raw, bool):
+            return _err("confidence must be a number (0-1 or 0-100), not true/false")
+        try:
+            conf = float(conf_raw)
+        except (TypeError, ValueError):
+            return _err("confidence must be a number (0-1 or 0-100)")
+        if not math.isfinite(conf) or conf < 0 or conf > 100:
+            return _err("confidence must be between 0 and 1 (or 0 and 100)")
+        body["confidence"] = conf if conf <= 1 else conf / 100.0
+    issues = args.get("issues")
+    if isinstance(issues, str) and issues.strip():
+        issues = [issues.strip()]
+    if isinstance(issues, list):
+        clean: list = []
+        for item in issues[:50]:
+            if isinstance(item, dict):
+                clean.append(_clip_json(item, 500))
+            else:
+                clean.append(str(item)[:500])
+        body["issues"] = clean
+    recs = args.get("recommendations")
+    if isinstance(recs, str) and recs.strip():
+        recs = [recs.strip()]
+    if isinstance(recs, list):
+        body["recommendations"] = [str(r)[:2000] for r in recs][:25]
+    if args.get("scan_id"):
+        body["scanId"] = str(args.get("scan_id"))[:120]
+    if args.get("model"):
+        body["model"] = str(args.get("model"))[:120]
+    path = "/api/plants/" + urllib.parse.quote(plant_id, safe="") + "/analyses"
+    status, data = _http("POST", path, body=body, timeout=30)
+    if status == 0:
+        return _err(f"CannaAI backend unreachable at {_cannai_url()} ({data}) — verdict NOT recorded")
+    if status == 404:
+        return _err(f"POST {path} returned HTTP 404 — either no plant has that id, or this CannaAI "
+                    "build has no /api/plants/<id>/analyses route (it needs the build with POST "
+                    "/api/plants/[id]/analyses). The verdict was NOT recorded.")
+    if status >= 400:
+        return _err(f"POST {path} returned HTTP {status}: {_clip(str(data))} — verdict NOT recorded")
+    return _clip(json.dumps(data, default=str)) if not isinstance(data, str) else _clip(data)
 
 
 # ---------------------------------------------------------------- schemas
@@ -1000,9 +1237,27 @@ CANNAI_LOG_JOURNAL = {
 }
 
 
+CANNAI_RECORD_VERDICT = {
+    "name": "cannaai_record_verdict",
+    "description": "Record your own visual assessment of a plant on CannaAI's timeline (POST /api/plants/<id>/analyses). Call this after a Hermes-mode scan so the plant's newest analysis, health trend and /api/grow/today show your reading instead of the last local-LLM run. Writes one analysis record; does not change alerts or equipment.",
+    "parameters": {"type": "object", "properties": {
+        "plant_id": {"type": "string", "description": "Target plant id (cannaai_plants lists ids)."},
+        "health_score": {"type": "number", "description": "Overall health 0-100."},
+        "diagnosis": {"type": "string", "description": "Your grower-style verdict: health, visible issues, bud development, limitations."},
+        "urgency": {"type": "string", "description": "none, low, moderate, high or critical."},
+        "confidence": {"type": "number", "description": "Confidence 0-1 (or 0-100); a photo-only read is often 0.6-0.8."},
+        "issues": {"type": "array", "items": {"type": "string"}, "description": "Short issue strings or {type, name, severity, description} objects."},
+        "recommendations": {"type": "array", "items": {"type": "string"}, "description": "What to do next."},
+        "scan_id": {"type": "string", "description": "The Hermes scan job id this verdict belongs to."},
+        "model": {"type": "string", "description": "Model that produced the assessment."},
+    }, "required": ["plant_id"]},
+}
+
+
 def make_handlers():
     return (aci_status, aci_program, spectron_sensors, spectron_photos,
             spectron_snapshot, aci_set_port, cannaai_health, cannaai_today,
             cannaai_plants, cannaai_sensors_latest, cannaai_alerts,
             cannaai_scan, cannaai_analyze, cannaai_clear_alerts, cannaai_ack_alert,
-            cannaai_add_task, cannaai_complete_task, cannaai_log_journal)
+            cannaai_add_task, cannaai_complete_task, cannaai_log_journal,
+            cannaai_record_verdict)

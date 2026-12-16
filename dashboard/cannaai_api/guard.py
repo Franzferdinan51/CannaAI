@@ -1,0 +1,70 @@
+"""Guard for the plugin's write routes.
+
+The dashboard API can write: save the CannaAI address, clear alerts, create
+tasks, log journal entries, start a scan, change the AI model. Hermes serves
+that router on the gateway, which normally listens on loopback or the owner's
+tailnet — so a request arriving from a public address means something else is
+exposing it, and a stranger should not be able to clear alerts or repoint the
+plugin at their own host.
+
+`check_write` allows loopback, RFC1918, link-local and Tailscale (100.64/10)
+clients, and refuses anything else with a 403 carrying the usual
+plugin_error shape. Override for an unusual deployment with
+CANNAAI_ALLOW_REMOTE_WRITES=1.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+
+from fastapi import HTTPException, Request
+
+from . import errors as _errors
+
+_ALLOW_REMOTE_ENV = "CANNAAI_ALLOW_REMOTE_WRITES"
+_TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _remote_writes_allowed() -> bool:
+    return (os.environ.get(_ALLOW_REMOTE_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _host_is_local_or_private(host: str) -> bool:
+    """No client info (in-process caller) counts as local."""
+    if not host:
+        return True
+    if host in ("localhost", "testclient"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    if addr.version == 4 and addr in _TAILSCALE:
+        return True
+    return bool(addr.is_loopback or addr.is_private or addr.is_link_local)
+
+
+def check_write(request: Request) -> None:
+    """FastAPI dependency for write routes. Raises 403 with a plugin_error body."""
+    if _remote_writes_allowed():
+        return
+    host = ""
+    try:
+        client = getattr(request, "client", None)
+        host = (getattr(client, "host", "") or "") if client else ""
+    except Exception:  # noqa: BLE001 - a request without a client is in-process
+        host = ""
+    if _host_is_local_or_private(host):
+        return
+    payload = _errors.plugin_error(
+        "REMOTE_WRITE_BLOCKED",
+        f"refused a write request from {host or 'an unknown address'} — this plugin's write routes only "
+        "accept loopback, private-network and Tailscale clients.",
+        hint="Reach Hermes through its normal local/tailnet address. If this deployment really needs remote "
+             f"writes, start Hermes with {_ALLOW_REMOTE_ENV}=1.",
+    )
+    raise HTTPException(status_code=403, detail=payload)
+
+
+__all__ = ["_ALLOW_REMOTE_ENV", "_host_is_local_or_private", "_remote_writes_allowed", "check_write"]

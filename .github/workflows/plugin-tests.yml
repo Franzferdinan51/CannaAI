@@ -1,0 +1,64 @@
+name: hermes-plugin tests
+
+# The plugin lives on the hermes-plugin* branches of this repo (its tree is the
+# plugin root), so this workflow only triggers for those branches / PRs into them.
+on:
+  push:
+    branches:
+      - hermes-plugin
+      - hermes-plugin-scan-pack
+      - "hermes-plugin-*"
+  pull_request:
+    branches:
+      - hermes-plugin
+      - "hermes-plugin-*"
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: pytest suite
+        working-directory: tests
+        run: python -m pytest -q
+
+      - name: Plain-python contract script (no pytest)
+        run: python tests/test_plugin.py
+
+      - name: Byte-compile the Python halves
+        run: |
+          python -m py_compile __init__.py tools.py dashboard/plugin_api.py dashboard/analysis_pack.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Desktop pane syntax check
+        run: node --check desktop/plugin.js
+
+      # `hermes plugins validate .` needs the Hermes CLI, which CI does not have.
+      # Run it locally before pushing; it checks plugin.yaml vs registrations.
+      - name: plugin.yaml sanity (tool declarations, version)
+        run: |
+          python - <<'PY'
+          import re, pathlib
+          text = pathlib.Path("plugin.yaml").read_text()
+          assert re.search(r"^version:\s*\d+\.\d+\.\d+\s*$", text, re.M), "plugin.yaml needs a x.y.z version"
+          declared = text.split("provides_tools:", 1)[1].split("provides_hooks:", 1)[0]
+          names = re.findall(r"^\s+-\s+(cannaai_\w+)$", declared, re.M)
+          registered = re.findall(r'\("(cannaai_\w+)",', pathlib.Path("__init__.py").read_text())
+          missing = sorted(set(registered) - set(names))
+          assert not missing, f"tools registered but not declared in provides_tools: {missing}"
+          print(f"plugin.yaml OK: {len(names)} declared tools, version line present")
+          PY

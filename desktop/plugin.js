@@ -4,7 +4,7 @@
 // /api/plugins/cannaai-system/. Plain disk-plugin ESM; React and the UI kit
 // are supplied by Desktop.
 import { host, Button, StatusDot, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA } from '@hermes/plugin-sdk';
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { jsx, jsxs } from 'react/jsx-runtime';
 
 const ID = 'cannaai-system';
@@ -14,16 +14,32 @@ const PATH = '/cannaai';
 // a plain <a target="_blank"> is denied by the Electron popup guard, and the
 // WebUI chip was dead/misfiring instead of opening the browser.
 let OPEN_EXTERNAL = null;
+
+// The web URL comes from the CannaAI server, so treat it as untrusted input:
+// only real http(s) URLs may be rendered as links or handed to the OS opener
+// (a javascript:, data: or file: URL would otherwise be honoured).
+function safeHttpUrl(url) {
+  if (!url || typeof url !== 'string') return null;
+  const text = url.trim();
+  if (!text) return null;
+  try {
+    const probe = new URL(text, typeof window !== 'undefined' && window.location ? window.location.origin : undefined);
+    return probe.protocol === 'http:' || probe.protocol === 'https:' ? text : null;
+  } catch { return null; }
+}
 function openExternally(url) {
-  if (!url) return;
-  if (OPEN_EXTERNAL) { void OPEN_EXTERNAL(url); return; }
-  try { window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* ignore */ }
+  const href = safeHttpUrl(url);
+  if (!href) return;
+  if (OPEN_EXTERNAL) { void OPEN_EXTERNAL(href); return; }
+  try { window.open(href, '_blank', 'noopener,noreferrer'); } catch { /* ignore */ }
 }
 function WebAnchor({ href, className, children }) {
+  const safe = safeHttpUrl(href);
+  if (!safe) return jsx('span', { className, children });
   return jsx('a', {
-    href,
+    href: safe,
     className,
-    onClick: (event) => { event.preventDefault(); openExternally(href); },
+    onClick: (event) => { event.preventDefault(); openExternally(safe); },
     children,
   });
 }
@@ -106,10 +122,25 @@ function subscribeChanged(fn) {
   return () => changeListeners.delete(fn);
 }
 
+// A quieter bus for the status chip: a manual page refresh should update the
+// chip without making the page reload itself through subscribeChanged.
+const chipListeners = new Set();
+function emitChipRefresh() {
+  for (const fn of chipListeners) {
+    try { fn(); } catch { /* ignore listener errors */ }
+  }
+}
+function subscribeChipRefresh(fn) {
+  chipListeners.add(fn);
+  return () => chipListeners.delete(fn);
+}
+
 const uiListeners = new Set();
 let pendingUi = null;
 function requestUi(kind) {
-  pendingUi = kind;
+  // Only queue the request when nobody is listening: a live listener handles it
+  // now, and a leftover pendingUi would replay on the next effect run/remount.
+  if (uiListeners.size === 0) pendingUi = kind;
   for (const fn of uiListeners) {
     try { fn(kind); } catch { /* ignore */ }
   }
@@ -216,6 +247,7 @@ function isMuted(alert, mutedTypes) {
 }
 
 const GLYPHS = {
+  link: ['M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.4 4.5', 'M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.42-1.42'],
   leaf: ['M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z', 'M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12'],
   thermometer: ['M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z'],
   bell: ['M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9', 'M10.3 21a1.94 1.94 0 0 0 3.4 0'],
@@ -347,7 +379,8 @@ function StatusChip({ ctx, mounted }) {
     void load();
     const timer = setInterval(() => { void load(); }, 30000);
     const off = subscribeChanged(() => { void load(); });
-    return () => { clearInterval(timer); off(); };
+    const offChip = subscribeChipRefresh(() => { void load(); });
+    return () => { clearInterval(timer); off(); offChip(); };
   }, [load]);
 
   if (!data) return null;
@@ -357,7 +390,8 @@ function StatusChip({ ctx, mounted }) {
   const climate = today.climate || {};
   const temp = typeof climate.temperature === 'number' ? climate.temperature : primary.temperature;
   const humidity = typeof climate.humidity === 'number' ? climate.humidity : primary.humidity;
-  const prefs = loadPrefs();
+  // Read once per snapshot instead of on every host re-render.
+  const prefs = useMemo(() => loadPrefs(), [data]);
   const muted = prefs.mutedAlertTypes || [];
   const alerts = Array.isArray(data.alerts) ? data.alerts : [];
   const open = alerts.filter((a) => !a.acknowledged);
@@ -501,9 +535,11 @@ function TasksSection({ tasks, onComplete, onAdd, busy }) {
   ] });
 }
 
-function PlantCard({ plant, analysis, onJournal, onOpenPhoto, webUrl, busy }) {
+function PlantCard({ plant, analysis, onJournal, onOpenPhoto, onScan, webUrl, busy }) {
   const [open, setOpen] = useState(false);
   const score = typeof plant.healthScore === 'number' ? Math.max(0, Math.min(100, plant.healthScore)) : null;
+  // Change since the previous snapshot that had a score (never invented server-side).
+  const delta = typeof plant.healthDelta === 'number' && plant.healthDelta !== 0 ? plant.healthDelta : null;
   const age = typeof plant.age === 'number' ? plant.age : daysSince(plant.plantedDate);
   const img = Array.isArray(plant.images) && plant.images.length ? plant.images[0] : null;
   return jsxs('li', {
@@ -525,6 +561,12 @@ function PlantCard({ plant, analysis, onJournal, onOpenPhoto, webUrl, busy }) {
         }),
         jsxs('div', { className: 'flex items-center gap-2 shrink-0', children: [
           score != null ? jsx('span', { className: 'text-xs font-medium tabular-nums text-(--ui-text-secondary)', children: score + '/100' }) : null,
+          delta != null ? jsx('span', {
+            className: 'text-[10.5px] font-medium tabular-nums',
+            style: { color: delta > 0 ? '#34d399' : '#f87171' },
+            title: (delta > 0 ? 'up ' : 'down ') + Math.abs(delta) + ' since ' + (plant.healthDeltaFrom ? fmtWhen(plant.healthDeltaFrom) : 'the last check'),
+            children: (delta > 0 ? '+' : '') + delta,
+          }) : null,
           jsx(StatusDot, { tone: healthTone(plant.healthStatus, plant.healthScore) }),
           jsx('button', { type: 'button', onClick: () => setOpen((v) => !v), 'aria-label': 'Toggle plant details', className: 'grid h-6 w-6 place-items-center rounded-md text-(--ui-text-tertiary) hover:text-(--ui-text-primary)', children: jsx(Glyph, { name: 'chevron', className: 'h-3.5 w-3.5 transition-transform ' + (open ? 'rotate-90' : '') }) }),
         ] }),
@@ -554,6 +596,13 @@ function PlantCard({ plant, analysis, onJournal, onOpenPhoto, webUrl, busy }) {
         ] }) : jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'No vision analysis recorded for this plant yet.' }),
         plant.notes ? jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary) break-words', children: plant.notes }) : null,
         jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
+          onScan ? jsxs('button', {
+            type: 'button',
+            disabled: !!busy,
+            onClick: () => onScan(plant),
+            className: chipClass,
+            children: [jsx(Glyph, { name: 'camera', className: 'h-3 w-3' }), busy === 'scan:' + plant.id ? 'Starting…' : 'Scan this plant'],
+          }) : null,
           jsxs('button', {
             type: 'button',
             disabled: !!busy,
@@ -717,15 +766,41 @@ function WebLinks({ webUrl }) {
   ] });
 }
 
-function Lightbox({ photo, onClose }) {
+function Lightbox({ photo, onClose, pack }) {
+  const dialogRef = useRef(null);
+  const closeRef = useRef(null);
+  const restoreRef = useRef(null);
+  const [showGrid, setShowGrid] = useState(false);
+  // Focus trap: move focus in on open, keep Tab inside, restore on close.
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    restoreRef.current = document.activeElement;
+    if (closeRef.current) closeRef.current.focus();
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
+      if (e.key !== 'Tab') return;
+      const root = dialogRef.current;
+      if (!root) return;
+      const focusables = root.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      const back = restoreRef.current;
+      if (back && typeof back.focus === 'function') back.focus();
+    };
   }, [onClose]);
   if (!photo) return null;
   const img = photo.image || {};
   const analysis = photo.analysis || null;
+  const grid = pack && pack.available && pack.grid ? pack.grid : null;
+  const stem = (v) => String(v || '').split('?')[0].split('/').pop().replace(/\.[a-z0-9]+$/i, '').toLowerCase();
+  const sameSource = grid && pack.source && stem(pack.source) && stem(img.url || '').includes(stem(pack.source));
+  const canGrid = Boolean(grid && (sameSource || !img.url));
   return jsx('div', {
     className: 'fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm',
     role: 'dialog',
@@ -733,6 +808,7 @@ function Lightbox({ photo, onClose }) {
     'aria-label': 'Plant photo',
     onClick: onClose,
     children: jsxs('div', {
+      ref: dialogRef,
       className: 'w-full max-w-4xl max-h-[90vh] overflow-auto rounded-2xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) p-3 space-y-3',
       onClick: (e) => e.stopPropagation(),
       children: [
@@ -741,9 +817,31 @@ function Lightbox({ photo, onClose }) {
             jsx('p', { className: 'font-semibold truncate', children: photo.plantName || 'Plant photo' }),
             jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: [img.capturedAt ? fmtDate(img.capturedAt) : null, img.description].filter(Boolean).join(' · ') }),
           ] }),
-          jsx('button', { type: 'button', onClick: onClose, 'aria-label': 'Close photo', className: 'grid h-8 w-8 place-items-center rounded-lg border border-(--ui-stroke-tertiary) text-(--ui-text-secondary) hover:text-(--ui-text-primary)', children: jsx(Glyph, { name: 'x', className: 'h-4 w-4' }) }),
+          jsxs('div', { className: 'flex items-center gap-1.5', children: [
+            canGrid ? jsx('button', {
+              type: 'button',
+              onClick: () => setShowGrid((v) => !v),
+              'aria-pressed': showGrid,
+              className: 'rounded-md border border-(--ui-stroke-tertiary) px-2 py-1 text-[11px] font-medium text-(--ui-text-secondary) hover:text-(--ui-text-primary)',
+              children: showGrid ? 'Hide tile grid' : 'Show tile grid',
+            }) : null,
+            jsx('button', { ref: closeRef, type: 'button', onClick: onClose, 'aria-label': 'Close photo', className: 'grid h-8 w-8 place-items-center rounded-lg border border-(--ui-stroke-tertiary) text-(--ui-text-secondary) hover:text-(--ui-text-primary)', children: jsx(Glyph, { name: 'x', className: 'h-4 w-4' }) }),
+          ] }),
         ] }),
-        jsx('img', { src: img.url, alt: 'Photo of ' + (photo.plantName || 'plant'), className: 'mx-auto max-h-[68vh] w-auto max-w-full rounded-xl border border-(--ui-stroke-tertiary) object-contain' }),
+        jsxs('div', { className: 'relative mx-auto w-fit max-w-full', children: [
+          jsx('img', { src: img.url, alt: 'Photo of ' + (photo.plantName || 'plant'), className: 'mx-auto block max-h-[68vh] w-auto max-w-full rounded-xl border border-(--ui-stroke-tertiary) object-contain' }),
+          (showGrid && canGrid) ? jsx('div', {
+            className: 'pointer-events-none absolute inset-0 grid',
+            style: { gridTemplateColumns: 'repeat(' + grid.cols + ', minmax(0, 1fr))', gridTemplateRows: 'repeat(' + grid.rows + ', minmax(0, 1fr))' },
+            'aria-hidden': true,
+            children: Array.from({ length: grid.cols * grid.rows }).map((_, i) => jsx('div', {
+              key: i,
+              style: { border: '1px dashed rgba(255,255,255,0.55)' },
+              className: 'text-[9px] leading-none text-white/80',
+              children: (Math.floor(i / grid.cols) + 1) + ',' + ((i % grid.cols) + 1),
+            })),
+          }) : null,
+        ] }),
         analysis ? jsxs('div', { className: 'rounded-xl border border-(--ui-stroke-tertiary) p-3 space-y-1', children: [
           jsxs('p', { className: 'text-[10.5px] uppercase tracking-wider text-(--ui-text-tertiary)', children: [
             'Latest analysis',
@@ -890,7 +988,211 @@ function ModelPicker({ state, onLoad, onSave }) {
   ] });
 }
 
-function OptionsPanel({ prefs, update, reset, alertTypes, modelState, onLoadModels, onSaveModel }) {
+// Connection to the user's own CannaAI backend: the address lives in
+// local_config.json next to the plugin, so anyone installing the plugin can
+// point it at their server without editing files by hand.
+function ConnectionEditor({ ctx }) {
+  const [connection, setConnection] = useState(null);
+  const [draft, setDraft] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const [notice, setNotice] = useState(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const data = await ctx.rest('/config', { timeoutMs: 15000 });
+      if (data && data.success !== false && data.connection) {
+        setConnection(data.connection);
+        setDraft(data.connection.savedUrl || '');
+      } else {
+        setLoadError((data && data.error) || 'Could not load connection settings');
+      }
+    } catch (err) {
+      setLoadError(err && err.message ? err.message : 'Could not load connection settings');
+    }
+    setLoading(false);
+  }, [ctx]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const save = useCallback(async (value) => {
+    setSaving(true);
+    setNotice(null);
+    try {
+      const res = await ctx.rest('/config', { method: 'POST', body: { cannaiUrl: value }, timeoutMs: 20000 });
+      if (res && res.success) {
+        const conn = res.connection || connection;
+        setConnection(conn);
+        setDraft((conn && conn.savedUrl) || '');
+        const probe = res.probe;
+        if (conn && conn.envOverride) {
+          setNotice({ kind: 'warn', text: 'Saved to local_config.json, but CANNAAI_URL is set in the environment and takes precedence.' });
+        } else if (!value.trim()) {
+          setNotice({ kind: 'ok', text: 'Cleared — using the default ' + ((conn && conn.cannaiUrl) || 'http://127.0.0.1:3000') });
+        } else if (probe && probe.verified && !probe.authRequired) {
+          setNotice({ kind: 'ok', text: 'Connected to ' + conn.cannaiUrl + ' (HTTP ' + probe.status + ')' });
+        } else if (probe && (probe.authRequired || (probe.reachable && !probe.verified))) {
+          setNotice({ kind: 'bad', text: 'Saved ' + conn.cannaiUrl + ', but ' + (probe.error || 'that address did not look like CannaAI') });
+        } else {
+          setNotice({ kind: 'bad', text: 'Saved ' + conn.cannaiUrl + ', but it did not answer' + (probe && probe.error ? ': ' + probe.error : '') + ' — check the address and that CannaAI is running there.' });
+        }
+      } else {
+        setNotice({ kind: 'bad', text: ((res && res.error) || 'Could not save the address')
+          + (res && res.hint ? ' — ' + res.hint : '') });
+      }
+    } catch (err) {
+      setNotice({ kind: 'bad', text: err && err.message ? err.message : 'Could not save the address' });
+    }
+    setSaving(false);
+  }, [ctx, connection]);
+
+  const sourceLabel = connection
+    ? (connection.source === 'env' ? 'from CANNAAI_URL (environment)'
+      : connection.source === 'config' ? 'saved in local_config.json'
+      : 'default — nothing saved yet')
+    : null;
+  const tone = notice && notice.kind === 'ok' ? '#34d399' : (notice && notice.kind === 'bad' ? '#f87171' : '#fbbf24');
+
+  return jsxs('div', { className: 'rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) p-3 space-y-2.5', children: [
+    jsx('p', { className: 'flex items-center gap-2 px-1 text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary)', children: [
+      jsx(Glyph, { name: 'link', className: 'h-3.5 w-3.5' }), 'CannaAI connection',
+    ] }),
+    jsx('p', { className: 'px-1 text-[11px] text-(--ui-text-secondary)', children: 'Address of your CannaAI backend. Leave empty for the local default (http://127.0.0.1:3000).' }),
+    loading ? jsx('p', { className: 'px-1 text-[11.5px] text-(--ui-text-tertiary)', children: 'Loading…' })
+      : loadError ? jsxs('div', { className: 'px-1 space-y-1.5', children: [
+          jsx('p', { className: 'text-[11.5px]', style: { color: '#f87171' }, children: loadError }),
+          jsx('button', {
+            type: 'button',
+            onClick: () => { void load(); },
+            className: 'rounded-lg border border-(--ui-stroke-tertiary) px-2.5 py-1 text-[11.5px] font-medium text-(--ui-text-secondary) hover:text-(--ui-text-primary)',
+            children: 'Retry',
+          }),
+        ] })
+      : jsxs('form', {
+        className: 'space-y-2',
+        onSubmit: (e) => { e.preventDefault(); void save(draft); },
+        children: [
+          jsx('input', {
+            type: 'text',
+            value: draft,
+            disabled: saving,
+            spellCheck: false,
+            autoComplete: 'off',
+            placeholder: 'http://192.168.1.50:3000',
+            'aria-label': 'CannaAI address',
+            onChange: (e) => setDraft(e.target.value),
+            className: 'w-full rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) px-2.5 py-1.5 text-[12px] text-(--ui-text-primary) outline-none focus:border-(--ui-accent) disabled:opacity-50',
+          }),
+          jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
+            jsx('button', {
+              type: 'submit',
+              disabled: saving,
+              className: 'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium text-(--ui-accent) disabled:opacity-50',
+              style: { ...accentTint, ...accentBorder },
+              children: saving ? 'Saving…' : 'Save & test',
+            }),
+            connection && connection.savedUrl ? jsx('button', {
+              type: 'button',
+              disabled: saving,
+              onClick: () => { void save(''); },
+              className: 'rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-primary) disabled:opacity-50',
+              children: 'Use default',
+            }) : null,
+            jsx('button', {
+              type: 'button',
+              disabled: saving,
+              onClick: () => { void load(); },
+              className: 'rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-primary) disabled:opacity-50',
+              children: 'Reload',
+            }),
+          ] }),
+          jsxs('div', { className: 'px-1 space-y-0.5', children: [
+            jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'In use: ' + ((connection && connection.cannaiUrl) || '—') + (sourceLabel ? ' · ' + sourceLabel : '') }),
+            connection && connection.envOverride ? jsx('p', { className: 'text-[11px]', style: { color: '#fbbf24' }, children: 'The CANNAAI_URL environment variable is set and overrides this setting.' }) : null,
+            connection && connection.configPath ? jsx('p', { className: 'text-[10.5px] text-(--ui-text-quaternary, var(--ui-text-tertiary))', children: 'Saved to ' + connection.configPath }) : null,
+          ] }),
+          notice ? jsx('p', { className: 'px-1 text-[11.5px]', style: { color: tone }, role: 'status', children: notice.text }) : null,
+        ],
+      }),
+  ] });
+}
+
+function DiagnosticsPanel({ ctx }) {
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  const [busy, setBusy] = useState(false);
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [showJson, setShowJson] = useState(false);
+  const run = useCallback(async () => {
+    setBusy(true); setErr(null);
+    try {
+      const res = await ctx.rest('/diagnostics', { timeoutMs: 15000 });
+      if (!alive.current) return;
+      if (!res || res.success === false) throw new Error((res && res.error) || 'diagnostics failed');
+      setData(res);
+    } catch (e) {
+      if (alive.current) setErr(e && e.message ? e.message : 'diagnostics failed');
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }, [ctx]);
+  const probeText = (p) => {
+    if (!p) return 'n/a';
+    const state = p.authRequired ? 'CannaAI rejected the credentials'
+      : (p.verified ? 'verified CannaAI' : (p.reachable ? 'answered, but not CannaAI' : 'nothing answered'));
+    return state + (p.status ? ' · HTTP ' + p.status : '') + (p.error ? ' · ' + p.error : '') + (p.note ? ' · ' + p.note : '');
+  };
+  const rows = data ? [
+    ['Plugin', (data.plugin && data.plugin.version) || '?'],
+    ['CannaAI URL', data.connection.cannaiUrl + '  (' + data.connection.source + ')'],
+    ['Probe now', probeText(data.probe)],
+    ['Snapshot', data.cache.hasData
+      ? (data.cache.reachable ? 'reachable' : 'unreachable') + ' · age ' + data.cache.ageSeconds + 's' +
+        (data.cache.stale ? ' · STALE' : '') + (data.cache.healthEndpoint === false ? ' · no /api/health' : '')
+      : 'no snapshot yet'],
+    ['Last scan', data.scan && data.scan.status
+      ? data.scan.status + (data.scan.jobId ? ' · ' + data.scan.jobId : '') +
+        (data.scan.durationSeconds != null ? ' · ' + data.scan.durationSeconds + 's' : '') +
+        (data.scan.error ? ' · ' + data.scan.error : '')
+      : 'none recorded'],
+    ['Pillow', data.pillow || 'not installed — analysis pack disabled'],
+    ['Log', data.log.path + ' · ' + data.log.bytes + ' B'],
+  ] : [];
+  return jsxs('div', { className: 'rounded-lg border border-(--ui-stroke-tertiary) p-2.5 space-y-2', children: [
+    jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+      jsxs('p', { className: 'flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary)', children: [
+        jsx(Glyph, { name: 'sliders', className: 'h-3.5 w-3.5' }), 'Diagnostics',
+      ] }),
+      jsxs('div', { className: 'flex items-center gap-1.5', children: [
+        data ? jsx('button', {
+          type: 'button',
+          onClick: () => setShowJson((v) => !v),
+          className: 'rounded-md px-2 py-1 text-[11px] font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-primary)',
+          children: showJson ? 'Hide JSON' : 'Show JSON',
+        }) : null,
+        jsx('button', {
+          type: 'button',
+          onClick: run,
+          disabled: busy,
+          className: 'rounded-md border border-(--ui-stroke-tertiary) px-2 py-1 text-[11px] font-medium disabled:opacity-50',
+          children: busy ? 'Checking…' : (data ? 'Re-run' : 'Run diagnostics'),
+        }),
+      ] }),
+    ] }),
+    err ? jsx('p', { className: 'text-[11px]', style: { color: 'var(--ui-danger, #f87171)' }, children: err }) : null,
+    rows.length ? jsx('dl', { className: 'grid grid-cols-[90px_1fr] gap-x-2 gap-y-1 text-[11px]', children: rows.flatMap(([k, v]) => [
+      jsx('dt', { key: k + '-k', className: 'text-(--ui-text-tertiary)', children: k }),
+      jsx('dd', { key: k + '-v', className: 'break-words text-(--ui-text-secondary)', children: v }),
+    ]) }) : jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Shows the effective address, a live probe, snapshot age, last scan and where the debug log lives.' }),
+    (showJson && data) ? jsx('pre', { className: 'max-h-64 overflow-auto rounded-md border border-(--ui-stroke-tertiary) p-2 text-[10px] leading-snug', children: JSON.stringify(data, null, 2) }) : null,
+  ] });
+}
+
+function OptionsPanel({ prefs, update, reset, alertTypes, modelState, ctx, onLoadModels, onSaveModel }) {
   const muted = prefs.mutedAlertTypes || [];
   const toggleMuted = (type) => {
     const next = muted.includes(type) ? muted.filter((t) => t !== type) : [...muted, type];
@@ -902,6 +1204,8 @@ function OptionsPanel({ prefs, update, reset, alertTypes, modelState, onLoadMode
     className: 'rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) p-3 space-y-2',
     children: [
       modelState ? jsx(ModelPicker, { state: modelState, onLoad: onLoadModels, onSave: onSaveModel }) : null,
+      ctx ? jsx(ConnectionEditor, { ctx }) : null,
+      ctx ? jsx(DiagnosticsPanel, { ctx }) : null,
       jsxs('div', { className: 'flex items-center justify-between px-1', children: [
         jsx('p', { className: 'flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary)', children: [
           jsx(Glyph, { name: 'sliders', className: 'h-3.5 w-3.5' }), 'Panel options',
@@ -988,7 +1292,7 @@ function OptionsPanel({ prefs, update, reset, alertTypes, modelState, onLoadMode
 
 // ------------------------------------------------------------ tabs
 
-function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck, onMute, onCompleteTask, onAddTask, onLogJournal, onQuickLog, onOpenPhoto, focusTick }) {
+function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck, onMute, onCompleteTask, onAddTask, onLogJournal, onQuickLog, onOpenPhoto, onScanPlant, focusTick }) {
   const health = data.health || {};
   const providers = health.providers || {};
   const sensors = Array.isArray(data.sensors) ? data.sensors : [];
@@ -1005,6 +1309,11 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
 
   const openAll = alerts.filter((a) => !a.acknowledged);
   const openAlerts = openAll;
+  // Three-state view: muted types used to vanish from the list entirely, so a
+  // grower could not check what had been silenced. Now they are their own view.
+  const mutedAlerts = alerts.filter((a) => isMuted(a, mutedTypes));
+  const mutedOpen = mutedAlerts.filter((a) => !a.acknowledged);
+  const ackedAlerts = alerts.filter((a) => a.acknowledged);
   const activePlants = plants.filter((p) => p.active !== false);
   const primarySensor = sensors.find((s) => typeof s.temperature === 'number' || typeof s.humidity === 'number') || sensors[0];
   const temp = typeof climate.temperature === 'number' ? climate.temperature : primarySensor && primarySensor.temperature;
@@ -1016,8 +1325,12 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
   const [criticalOnly, setCriticalOnly] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
-  let visibleAlerts = (alertView === 'open' ? openAll : alerts)
-    .filter((a) => prefs.showAcknowledged || !a.acknowledged || alertView === 'open');
+  const viewPool = alertView === 'open' ? openAll
+    : alertView === 'acked' ? ackedAlerts
+    : alertView === 'muted' ? mutedAlerts
+    : alerts;
+  let visibleAlerts = viewPool;
+  if (alertView === 'open') visibleAlerts = visibleAlerts.filter((a) => !isMuted(a, mutedTypes));
   if (criticalOnly) visibleAlerts = visibleAlerts.filter((a) => isCriticalSeverity(a.severity));
   const capped = expanded ? visibleAlerts : visibleAlerts.slice(0, prefs.alertsLimit);
 
@@ -1026,7 +1339,15 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
   const mutedCount = alerts.filter((a) => isMuted(a, mutedTypes) && !a.acknowledged).length;
 
   const latestPhoto = today.latestPhoto || null;
-  const latestAnalysis = analyses.length ? analyses[0] : null;
+  const photoAt = latestPhoto && latestPhoto.image && latestPhoto.image.capturedAt ? Date.parse(latestPhoto.image.capturedAt) : NaN;
+  // Attach an analysis to the photo only when it is for the same plant —
+  // otherwise an older diagnosis would read as an assessment of this image.
+  const latestAnalysis = analyses.find((a) => {
+    if (!latestPhoto) return true;
+    if (a.plantId && latestPhoto.plantId) return a.plantId === latestPhoto.plantId;
+    if (a.plantName && latestPhoto.plantName) return a.plantName === latestPhoto.plantName;
+    return false;
+  }) || null;
 
   return jsxs('div', { className: 'space-y-4', children: [
     jsxs('div', { className: 'grid grid-cols-2 lg:grid-cols-4 gap-3', children: [
@@ -1074,7 +1395,9 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
           count: openAll.length || undefined,
           children: jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
             jsx('div', { className: 'flex items-center gap-1 rounded-lg border border-(--ui-stroke-tertiary) p-0.5', children: [
-              { id: 'open', label: 'Open (' + openAlerts.length + ')' },
+              { id: 'open', label: 'Open (' + openAlerts.filter((a) => !isMuted(a, mutedTypes)).length + ')' },
+              { id: 'acked', label: 'Acked (' + ackedAlerts.length + ')' },
+              { id: 'muted', label: 'Muted (' + mutedAlerts.length + ')' },
               { id: 'all', label: 'All (' + alerts.length + ')' },
             ].map((tab) => jsx('button', {
               type: 'button',
@@ -1129,7 +1452,10 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
                   }) })
                 : null,
             ] })
-          : jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: alertView === 'open' ? 'No open alerts — everything is in range.' : 'No alerts reported.' }),
+          : jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: alertView === 'open' ? 'No open alerts — everything is in range.'
+            : alertView === 'acked' ? 'No acknowledged alerts yet.'
+            : alertView === 'muted' ? (mutedAlerts.length ? 'No muted alerts match this filter.' : 'Nothing is muted — use the type chips to silence a kind of alert.')
+            : 'No alerts reported.' }),
       ],
     }) : null,
 
@@ -1146,6 +1472,7 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
             analysis: analyses.find((a) => a.plantId === p.id) || null,
             onJournal: onQuickLog,
             onOpenPhoto,
+            onScan: onScanPlant,
             webUrl,
             busy,
           }, p.id || p.name)) })
@@ -1171,7 +1498,12 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
             jsx('p', { className: 'font-medium', children: latestPhoto.plantName }),
             jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: [latestPhoto.image.capturedAt ? fmtDate(latestPhoto.image.capturedAt) : null, latestPhoto.image.description].filter(Boolean).join(' · ') }),
             latestAnalysis ? jsxs('div', { className: 'rounded-lg border border-(--ui-stroke-tertiary) px-2.5 py-2 space-y-0.5', children: [
-              jsx('p', { className: 'text-[10px] uppercase tracking-wider text-(--ui-text-tertiary)', children: 'Recent analysis' + (typeof latestAnalysis.healthScore === 'number' ? ' · health ' + latestAnalysis.healthScore + '/100' : '') }),
+              jsx('p', { className: 'text-[10px] uppercase tracking-wider text-(--ui-text-tertiary)', children: (function () {
+                const analysedAt = latestAnalysis.createdAt ? Date.parse(latestAnalysis.createdAt) : NaN;
+                const before = !Number.isNaN(photoAt) && !Number.isNaN(analysedAt) && analysedAt < photoAt;
+                return (before ? 'Earlier analysis (before this photo)' : 'Recent analysis') +
+                  (typeof latestAnalysis.healthScore === 'number' ? ' · health ' + latestAnalysis.healthScore + '/100' : '');
+              })() }),
               jsx('p', { className: 'text-[12px] leading-snug break-words', children: latestAnalysis.diagnosis || latestAnalysis.summary || 'Analysis recorded' }),
             ] }) : null,
             jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Click the photo to open the lightbox.' }),
@@ -1223,6 +1555,8 @@ function ScanPanel({ data, prefs, update, scanState, onStart }) {
   const unstructured = !!(Array.isArray(summary.issues) && summary.issues.some((i) => String(i).toLowerCase().includes('unstructured')));
   const handoff = scanState && scanState.handoff;
   const err = (scanState && scanState.error) || (scan && scan.status === 'error' ? scan.error : null);
+  // The backend now sends what to do about a failed scan (code + hint); show it.
+  const scanHint = (scan && scan.status === 'error' && scan.errorHint) || null;
 
   return jsxs('section', {
     className: 'rounded-xl border p-3.5 space-y-3',
@@ -1296,7 +1630,7 @@ function ScanPanel({ data, prefs, update, scanState, onStart }) {
         jsx('p', { className: 'text-[11px] text-(--ui-text-secondary)', children: (scan.progress || 'Taking a fresh Spectron photo, then running CannaAI vision analysis.') + (typeof scan.elapsedSeconds === 'number' ? ' · ' + Math.round(scan.elapsedSeconds) + 's elapsed' : '') }),
         jsx('div', { className: 'h-1 w-full overflow-hidden rounded-full bg-(--ui-stroke-tertiary)', children: jsx('div', { className: 'h-full w-1/2 rounded-full animate-pulse', style: { background: 'var(--ui-accent)' } }) }),
       ] }) : null,
-      err && !running ? jsx('p', { className: 'rounded-lg border px-2.5 py-1.5 text-[11.5px] text-red-300 break-words', style: { borderColor: 'color-mix(in srgb, #f87171 35%, var(--ui-stroke-tertiary))' }, role: 'alert', children: 'Scan failed: ' + err }) : null,
+      err && !running ? jsx('p', { className: 'rounded-lg border px-2.5 py-1.5 text-[11.5px] text-red-300 break-words', style: { borderColor: 'color-mix(in srgb, #f87171 35%, var(--ui-stroke-tertiary))' }, role: 'alert', children: 'Scan failed: ' + err + (scanHint ? ' — ' + scanHint : '') }) : null,
       result && report ? jsxs('div', { className: 'rounded-xl border border-(--ui-stroke-tertiary) p-3 space-y-2.5', children: [
         jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
           jsx(StatusDot, { tone: unstructured ? 'warn' : ((typeof summary.healthScore === 'number' && summary.healthScore >= 80) ? 'ok' : (typeof summary.healthScore === 'number' && summary.healthScore < 60 ? 'bad' : 'warn')) }),
@@ -1563,6 +1897,11 @@ function Page({ ctx, mounted }) {
   const [refreshing, setRefreshing] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(null);
+  // Several actions can be in flight at once: count them so the first to finish
+  // does not clear the busy state of the others.
+  const busyCount = useRef(0);
+  const beginBusy = (key) => { busyCount.current += 1; setBusy(key); };
+  const endBusy = () => { busyCount.current = Math.max(0, busyCount.current - 1); if (busyCount.current === 0) setBusy(null); };
   const [notice, setNotice] = useState(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [tab, setTab] = useState('overview');
@@ -1596,7 +1935,10 @@ function Page({ ctx, mounted }) {
 
   useEffect(() => {
     if (!prefs.autoRefresh) return undefined;
-    const timer = setInterval(() => { void load(true); }, prefs.autoRefresh * 1000);
+    const timer = setInterval(() => {
+      if (Date.now() - socketSeenRef.current < 25000) return; // socket is current
+      void load(true);
+    }, prefs.autoRefresh * 1000);
     return () => clearInterval(timer);
   }, [load, prefs.autoRefresh]);
 
@@ -1647,6 +1989,7 @@ function Page({ ctx, mounted }) {
     setModelState((s) => ({ ...s, saving: true, error: null, message: null }));
     try {
       const res = await ctx.rest('/ai/models', { method: 'POST', body: updates, timeoutMs: 20000 });
+      if (!mounted()) return;
       if (!res || res.success === false) {
         const msg = (res && res.error) || 'Model update failed';
         setModelState((s) => ({ ...s, saving: false, error: msg }));
@@ -1674,8 +2017,11 @@ function Page({ ctx, mounted }) {
 
   const refreshNow = useCallback(async () => {
     setNotice(null);
+    // load() already refreshes this page — emitChipRefresh only tells the
+    // sidebar chip to re-read its snapshot (emitChanged would re-fetch /overview
+    // here a second time through this page's own subscription).
     await load(false);
-    emitChanged();
+    emitChipRefresh();
   }, [load]);
 
   // ---- CannaAI scan: background job in plugin_api -> full report -> Hermes chat
@@ -1689,35 +2035,53 @@ function Page({ ctx, mounted }) {
         if (mounted()) setScanState((s) => ({ ...s, handoff: 'sent' }));
         return;
       }
-      try { window.localStorage.setItem(SCAN_SENT_KEY, job.jobId); } catch { /* ignore */ }
       const photo = result.photo || {};
       const env = result.environment || {};
       const req = (result.report && result.report.requested) || {};
+      const pack = result.analysisPack || (result.report && result.report.analysisPack) || {};
       const lines = [
         'Hermes scan captured fresh Spectron photo(s) for ' + ((result.plant && result.plant.name) || job.plantName || 'the tent') + ' (' + (job.camera || 'main') + ' view). You are the analysis model for this scan — analyze the photo yourself now with your current model.',
         'Do NOT call cannaai_scan or cannaai_analyze (they would re-run CannaAI\'s LM Studio model). Instead call vision_analyze directly on the captured image file(s), inspect the pixels yourself, and use read-only CannaAI sensor tools if helpful.',
         photo.chosen ? 'Chosen photo: ' + photo.chosen : null,
         photo.main || photo.sub ? 'Captured photos: main=' + (photo.main || 'none') + ' · sub=' + (photo.sub || 'none') : null,
+        pack.overview && pack.overview.path ? 'Analysis pack overview (1568 px, already under the vision embed budget — no downscale): ' + pack.overview.path : null,
+        (pack.available === false) ? 'Analysis pack unavailable (' + (pack.reason || 'unknown reason') + ') — analyze the chosen photo directly, and expect less node-level detail.' : null,
+        (Array.isArray(pack.tiles) && pack.tiles.length) ? 'Analysis pack tiles (' + (pack.tiles.some(function (t) { return t.native === false; }) ? 'grid tiles, some downscaled to fit the budget' : 'native-resolution grid ' + ((pack.grid && pack.grid.cols) || '?') + 'x' + ((pack.grid && pack.grid.rows) || '?') + ', each under the embed budget') + '): ' + pack.tiles.map(function (t) { return t.path + ' [box ' + (t.box || []).join(',') + ']'; }).join(' · ') : null,
+        (pack.underCanopy && pack.underCanopy.overview && pack.underCanopy.overview.path) ? 'Under-canopy overview: ' + pack.underCanopy.overview.path : null,
+        (pack.exposure && pack.exposure.warning) ? 'Exposure warning (main): ' + pack.exposure.warning : null,
+        (pack.underCanopy && pack.underCanopy.exposure && pack.underCanopy.exposure.warning) ? 'Exposure warning (under-canopy): ' + pack.underCanopy.exposure.warning : null,
+        'Read the overview for the whole-canopy verdict. For anything at node level (pistils vs. pollen sacs, underside pests) call vision_analyze on the tile(s) covering that area — tiles are native resolution, so they keep full detail. Mention tile boxes when you report a node finding.',
         (env.temperatureF != null || env.humidity != null) ? 'Environment at capture: ' + (env.temperatureF != null ? env.temperatureF + ' °F' : 'temp n/a') + ' · ' + (env.humidity != null ? env.humidity + '% RH' : 'RH n/a') : null,
         req.leafSymptoms ? 'Grower-reported symptoms: ' + req.leafSymptoms : null,
         req.additionalNotes ? 'Additional notes: ' + req.additionalNotes : null,
+        (result.imageUpload && result.imageUpload.success === false) ? 'Note: the fresh photo could not be attached to the plant record in CannaAI (' + (result.imageUpload.error || 'unknown error') + ') — say so if the grower expects the plant gallery to update.' : null,
         result.fullReportPath ? 'Scan context JSON: ' + result.fullReportPath : null,
         'Reply in chat with a detailed grower-style assessment: health verdict, visible issues, bud development for the stage, pest/disease signs, and what to watch. State limitations when the photo cannot show something.',
+        (result.plant && result.plant.id)
+          // JSON.stringify the ids: a quote or a newline in an id must not break the
+          // quoting of this instruction or inject extra prompt lines.
+          ? 'After your assessment, record it on the plant so CannaAI\'s timeline and health trend show this reading: call cannaai_record_verdict with plant_id ' + JSON.stringify(String(result.plant.id)) + ', health_score (0-100), diagnosis (your verdict), urgency, confidence, issues, recommendations and scan_id ' + JSON.stringify(String(job.jobId)) + '.'
+          : null,
       ].filter(Boolean);
       const sid = host.state && host.state.activeSessionId ? host.state.activeSessionId.get() : null;
       if (!sid) {
         if (mounted()) setScanState((s) => ({ ...s, handoff: 'no-session' }));
         return;
       }
+      if (!host.request) {
+        if (mounted()) setScanState((s) => ({ ...s, handoff: 'failed:this host cannot submit prompts' }));
+        return;
+      }
       try {
-        if (host.request) {
-          await host.request('prompt.submit', {
-            session_id: sid,
-            text: lines.join('\n'),
-            display_kind: 'hidden',
-            input_id: 'cannaai-hermes-' + job.jobId,
-          });
-        }
+        await host.request('prompt.submit', {
+          session_id: sid,
+          text: lines.join('\n'),
+          display_kind: 'hidden',
+          input_id: 'cannaai-hermes-' + job.jobId,
+        });
+        // Mark sent only once the submit actually went through, so a failure
+        // can be retried instead of being remembered as delivered.
+        try { window.localStorage.setItem(SCAN_SENT_KEY, job.jobId); } catch { /* ignore */ }
         if (mounted()) setScanState((s) => ({ ...s, handoff: 'sent' }));
       } catch (err) {
         if (mounted()) setScanState((s) => ({ ...s, handoff: 'failed:' + (err && err.message ? err.message : 'could not reach chat') }));
@@ -1730,7 +2094,6 @@ function Page({ ctx, mounted }) {
       if (mounted()) setScanState((s) => ({ ...s, handoff: 'sent' }));
       return;
     }
-    try { window.localStorage.setItem(SCAN_SENT_KEY, job.jobId); } catch { /* ignore */ }
     const summary = result.summary || {};
     const unstructured = Array.isArray(summary.issues) && summary.issues.some((i) => String(i).toLowerCase().includes('unstructured'));
     const plantName = (result.plant && result.plant.name) || job.plantName || 'tent';
@@ -1759,40 +2122,83 @@ function Page({ ctx, mounted }) {
       if (mounted()) setScanState((s) => ({ ...s, handoff: 'no-session' }));
       return;
     }
+    if (!host.request) {
+      if (mounted()) setScanState((s) => ({ ...s, handoff: 'failed:this host cannot submit prompts' }));
+      return;
+    }
     try {
-      if (host.request) {
-        await host.request('prompt.submit', {
-          session_id: sid,
-          text: lines.join('\n'),
-          display_kind: 'hidden',
-          input_id: 'cannaai-' + job.jobId,
-        });
-      }
+      await host.request('prompt.submit', {
+        session_id: sid,
+        text: lines.join('\n'),
+        display_kind: 'hidden',
+        input_id: 'cannaai-' + job.jobId,
+      });
+      // Only a confirmed submit is remembered as sent (a failed one stays retryable).
+      try { window.localStorage.setItem(SCAN_SENT_KEY, job.jobId); } catch { /* ignore */ }
       if (mounted()) setScanState((s) => ({ ...s, handoff: 'sent' }));
     } catch (err) {
       if (mounted()) setScanState((s) => ({ ...s, handoff: 'failed:' + (err && err.message ? err.message : 'could not reach chat') }));
     }
   }, [mounted]);
 
+  const pollFailures = useRef(0);
+
   const applyScanStatus = useCallback((res, allowHandoff) => {
     if (!res || typeof res !== 'object' || !res.jobId) return;
+    // A missive from a job this pane did not start (stale status, or a scan run
+    // through a Hermes tool) must not overwrite the scan we are watching.
+    let ownedJob = null;
+    try { ownedJob = window.sessionStorage.getItem(SCAN_JOB_KEY); } catch { /* ignore */ }
+    const owned = !!ownedJob && res.jobId === ownedJob;
+    if (allowHandoff !== false && ownedJob && res.jobId !== ownedJob) return;
     setScanState((s) => ({
       ...s,
       data: res,
       starting: false,
       error: res.status === 'error' ? (res.error || 'Scan failed') : null,
     }));
-    if (res.status === 'done') void handoffScanReport(res);
+    // Only a job this pane STARTED is handed to the chat; an observed job's
+    // report is never submitted on the grower's behalf.
+    if (res.status === 'done' && allowHandoff !== false && owned) void handoffScanReport(res);
     else if (res.status === 'error') setNotice('Scan failed: ' + (res.error || 'unknown error'));
   }, [handoffScanReport]);
 
   const pollScan = useCallback(async () => {
     try {
       const res = await ctx.rest('/scan/status', { timeoutMs: 15000 });
-      if (mounted() && res && typeof res === 'object') applyScanStatus(res, true);
+      if (!mounted()) return res;
+      if (!res || typeof res !== 'object' || !res.jobId) {
+        // A malformed reply is a failure, not a success: count it so polling
+        // can give up instead of looping forever.
+        pollFailures.current += 1;
+        if (pollFailures.current >= 5) {
+          pollFailures.current = 0;
+          setScanState((s) => ({ ...s, data: null }));
+          setNotice('Lost contact with scan status — check the plugin host, then refresh.');
+        }
+        return res;
+      }
+      pollFailures.current = 0;
+      let ownedJob = null;
+      try { ownedJob = window.sessionStorage.getItem(SCAN_JOB_KEY); } catch { /* ignore */ }
+      if (ownedJob && res.jobId !== ownedJob) {
+        // The server no longer reports the job we were watching: stop polling
+        // instead of showing another job's progress as ours.
+        setScanState((s) => ({ ...s, data: null }));
+        setNotice('Lost contact with the running scan — the host reports a different job. Refresh to see the latest state.');
+        return res;
+      }
+      applyScanStatus(res, true);
       return res;
     } catch (err) {
-      if (mounted()) setScanState((s) => ({ ...s, error: err && err.message ? err.message : 'Could not read scan status' }));
+      pollFailures.current += 1;
+      if (!mounted()) return null;
+      setScanState((s) => ({ ...s, error: err && err.message ? err.message : 'Could not read scan status' }));
+      if (pollFailures.current >= 5) {
+        pollFailures.current = 0;
+        setScanState((s) => ({ ...s, data: null }));
+        setNotice('Lost contact with scan status — check the plugin host, then refresh.');
+      }
       return null;
     }
   }, [applyScanStatus, ctx, mounted]);
@@ -1805,6 +2211,14 @@ function Page({ ctx, mounted }) {
     try {
       const res = await ctx.rest('/scan', { method: 'POST', body: args, timeoutMs: 20000 });
       if (!mounted()) return;
+      if (res && res.alreadyRunning) {
+        // A scan someone else started: show it, but do not claim ownership —
+        // this pane must not submit its report to the chat as its own.
+        setScanState((s) => ({ ...s, starting: false, error: null, data: { success: true, status: 'running', scanning: true, jobId: res.jobId, plantName: '', camera: args.camera || 'main', progress: 'Another scan is already running.' } }));
+        setNotice('A scan is already running — showing its progress. Start a new one when it finishes.');
+        void pollScan();
+        return;
+      }
       if (!res || res.success === false) {
         const msg = (res && res.error) || 'could not start scan';
         setScanState((s) => ({ ...s, starting: false, error: msg }));
@@ -1828,6 +2242,18 @@ function Page({ ctx, mounted }) {
       setNotice('Scan failed to start: ' + msg);
     }
   }, [ctx, mounted, pollScan]);
+
+  // Scan one specific plant straight from its card: the plant bar's dropdown is
+  // no longer the only way to name a plant.
+  const scanPlantFromCard = useCallback(async (plant) => {
+    if (!plant || !plant.name) return;
+    beginBusy('scan:' + plant.id);
+    try {
+      await startScan({ plantName: plant.name, camera: 'main' });
+    } finally {
+      endBusy();
+    }
+  }, [startScan]);
 
   const scanRunning = !!(scanState.data && (scanState.data.status === 'running' || scanState.data.scanning));
 
@@ -1853,9 +2279,34 @@ function Page({ ctx, mounted }) {
 
   useEffect(() => {
     if (!scanRunning) return undefined;
-    const timer = setInterval(() => { void pollScan(); }, 3000);
+    const timer = setInterval(() => {
+      if (Date.now() - socketSeenRef.current < 8000) return; // socket pushes scan state
+      void pollScan();
+    }, 3000);
     return () => clearInterval(timer);
   }, [pollScan, scanRunning]);
+
+  // Push channel: the plugin's /events WebSocket sends an overview snapshot and
+  // scan-state changes as they happen. The timers below stay as a safety net and
+  // skip their tick while the socket is delivering, so a quiet socket (no host
+  // support, refused upgrade, dropped connection) degrades to the old polling.
+  const socketSeenRef = useRef(0);
+  useEffect(() => {
+    if (!ctx || typeof ctx.socket !== 'function') return undefined;
+    let dispose = null;
+    try {
+      dispose = ctx.socket('/events', (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        socketSeenRef.current = Date.now();
+        if (msg.type === 'overview' && msg.data) {
+          setState({ data: msg.data, error: null, loading: false });
+        } else if (msg.type === 'scan' && msg.data) {
+          applyScanStatus(msg.data, false);
+        }
+      });
+    } catch { return undefined; }
+    return () => { try { if (dispose) dispose(); } catch { /* ignore */ } };
+  }, [ctx, applyScanStatus]);
 
   useEffect(() => {
     void loadModels(false);
@@ -1872,6 +2323,7 @@ function Page({ ctx, mounted }) {
     setNotice(null);
     try {
       const res = await ctx.rest('/alerts/clear', { method: 'POST', body: { scope }, timeoutMs: 20000 });
+      if (!mounted()) return;
       if (res && res.success === false) {
         setNotice('Clear failed: ' + (res.error || 'unknown error'));
       } else {
@@ -1890,9 +2342,10 @@ function Page({ ctx, mounted }) {
   const runAction = useCallback(async (path, options, okMessage) => {
     const key = options && options.key ? options.key : null;
     setNotice(null);
-    if (key) setBusy(key);
+    if (key) beginBusy(key);
     try {
       const res = await ctx.rest(path, { method: (options && options.method) || 'POST', body: options && options.body, timeoutMs: 20000 });
+      if (!mounted()) return res;
       if (res && res.success === false) {
         setNotice(((options && options.failPrefix) || 'Action failed') + ': ' + (res.error || 'unknown error'));
         return res;
@@ -1905,7 +2358,7 @@ function Page({ ctx, mounted }) {
       setNotice(((options && options.failPrefix) || 'Action failed') + ': ' + (err && err.message ? err.message : 'request failed'));
       return null;
     } finally {
-      if (mounted() && key) setBusy(null);
+      if (mounted() && key) endBusy();
     }
   }, [ctx, load, mounted]);
 
@@ -1993,7 +2446,28 @@ function Page({ ctx, mounted }) {
               key: t.id,
               role: 'tab',
               'aria-selected': tab === t.id,
+              'aria-controls': 'cannaai-tabpanel-' + t.id,
+              tabIndex: tab === t.id ? 0 : -1,
               onClick: () => setTab(t.id),
+              onKeyDown: (event) => {
+                const ids = ['overview', 'reports'];
+                const idx = ids.indexOf(tab);
+                let next = null;
+                if (event.key === 'ArrowRight') next = ids[(idx + 1) % ids.length];
+                else if (event.key === 'ArrowLeft') next = ids[(idx - 1 + ids.length) % ids.length];
+                else if (event.key === 'Home') next = ids[0];
+                else if (event.key === 'End') next = ids[ids.length - 1];
+                if (!next) return;
+                event.preventDefault();
+                setTab(next);
+                const el = event.currentTarget && event.currentTarget.parentElement
+                  ? event.currentTarget.parentElement.querySelectorAll('[role="tab"]')
+                  : null;
+                if (el) {
+                  const target = Array.prototype.find.call(el, (node) => node.getAttribute('aria-selected') === 'true');
+                  if (target && target.focus) target.focus();
+                }
+              },
               className: 'rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ' + (tab === t.id ? 'text-(--ui-accent)' : 'text-(--ui-text-tertiary) hover:text-(--ui-text-primary)'),
               style: tab === t.id ? accentTint : undefined,
               children: t.label,
@@ -2090,13 +2564,15 @@ function Page({ ctx, mounted }) {
       ],
     }),
 
-    optionsOpen ? jsx(OptionsPanel, { prefs, update, reset, alertTypes, modelState, onLoadModels: () => { void loadModels(false); }, onSaveModel: saveModel }) : null,
+    optionsOpen ? jsx(OptionsPanel, { prefs, update, reset, alertTypes, modelState, ctx, onLoadModels: () => { void loadModels(false); }, onSaveModel: saveModel }) : null,
 
     confirmClear ? jsxs('div', {
       className: 'rounded-xl border p-3.5 space-y-2',
       style: { borderColor: 'color-mix(in srgb, #fbbf24 40%, var(--ui-stroke-tertiary))', background: 'color-mix(in srgb, #fbbf24 6%, transparent)' },
       role: 'alertdialog',
       'aria-label': 'Confirm clearing alerts',
+      tabIndex: -1,
+      onKeyDown: (event) => { if (event.key === 'Escape') { event.preventDefault(); setConfirmClear(null); } },
       children: [
         jsx('p', { className: 'text-[12.5px] font-medium', children: 'Clear ' + (confirmClear === 'open' ? 'open alerts' : 'all alerts') + '?' }),
         jsx('p', { className: 'text-[11.5px] text-(--ui-text-secondary)', children: 'This removes them from CannaAI and cannot be undone.' }),
@@ -2120,11 +2596,25 @@ function Page({ ctx, mounted }) {
       ],
     }) : null,
 
-    state.error
+    state.error && data
+      ? jsxs('div', {
+          className: 'flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-[11.5px]',
+          style: { borderColor: 'color-mix(in srgb, #fbbf24 40%, var(--ui-stroke-tertiary))', background: 'color-mix(in srgb, #fbbf24 6%, transparent)' },
+          role: 'status',
+          children: [
+            jsx('span', { className: 'text-(--ui-text-secondary) break-words', children: 'Last refresh failed: ' + state.error }),
+            jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => void load(false), children: 'Retry' }),
+          ],
+        })
+      : null,
+
+    state.error && !data
       ? jsxs('div', { className: 'rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) p-4 space-y-2', children: [
           jsx('p', { className: 'font-medium', children: 'Could not reach the CannaAI sidebar service' }),
           jsx('p', { className: 'text-xs text-(--ui-text-secondary) break-words', children: state.error }),
-          jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: 'The gateway loads the Python half of cannaai-system on first use. If this persists after the plugin was just added, restart Hermes Desktop so the new dashboard route is mounted.' }),
+          jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: /404|not found/i.test(String(state.error || ''))
+            ? 'Hermes has not mounted this plugin\'s dashboard routes yet — restart Hermes Desktop so the new backend route is loaded.'
+            : 'The plugin backend did not answer. If CannaAI itself is down or slow this clears on Retry; if it says 404 the dashboard route is not mounted yet and Hermes Desktop needs a restart.' }),
           jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => void load(false), children: 'Retry' }),
         ] })
       : null,
@@ -2138,11 +2628,11 @@ function Page({ ctx, mounted }) {
       : null,
 
     data && tab === 'reports'
-      ? jsx(HealthReportsTab, { data, webUrl: data.webUrl, prefs, update, scanState, onStartScan: startScan })
+      ? jsx('div', { id: 'cannaai-tabpanel-reports', role: 'tabpanel', 'aria-label': 'Health', children: jsx(HealthReportsTab, { data, webUrl: data.webUrl, prefs, update, scanState, onStartScan: startScan }) })
       : null,
 
     data && tab === 'overview'
-      ? jsx(Overview, {
+      ? jsx('div', { id: 'cannaai-tabpanel-overview', role: 'tabpanel', 'aria-label': 'Overview', children: jsx(Overview, {
           data,
           prefs,
           webUrl: data.webUrl,
@@ -2157,11 +2647,20 @@ function Page({ ctx, mounted }) {
           onLogJournal: logJournal,
           onQuickLog: quickLog,
           onOpenPhoto: setPhoto,
+          onScanPlant: scanPlantFromCard,
           focusTick,
-        })
+        }) })
       : null,
 
-    photo ? jsx(Lightbox, { photo, onClose: () => setPhoto(null) }) : null,
+    photo
+      ? jsx(Lightbox, {
+          photo,
+          onClose: () => setPhoto(null),
+          // Grid of the latest Hermes scan pack, if any: overlays tile boundaries.
+          pack: (scanState && scanState.data
+            && ((scanState.data.result && scanState.data.result.analysisPack) || scanState.data.analysisPack)) || null,
+        })
+      : null,
   ] });
 }
 
@@ -2173,16 +2672,18 @@ export default {
   defaultEnabled: true,
   register(ctx) {
     let disposed = false;
+    // One stable closure for the plugin's lifetime: callbacks depend on it, and
+    // a per-render arrow would change identity on every host re-render, which
+    // re-fires the load/subscribe/poll effects and restarts both intervals.
+    const mounted = () => !disposed;
     OPEN_EXTERNAL = (url) => (ctx && ctx.os && typeof ctx.os.openExternal === 'function'
       ? ctx.os.openExternal(url)
       : Promise.resolve(false));
     function ScopedPage() {
       const connection = ctx.source || 'local';
-      const mounted = () => !disposed;
       return jsx(Page, { ctx, mounted, connection }, connection);
     }
     function ScopedChip() {
-      const mounted = () => !disposed;
       return jsx(StatusChip, { ctx, mounted });
     }
     ctx.onDispose(() => { disposed = true; });
