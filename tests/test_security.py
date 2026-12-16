@@ -202,8 +202,6 @@ def test_a_failing_refresh_backs_off_instead_of_hammering(api, monkeypatch):
     api.snapshot._refresh_worker()          # fails, records the backoff
     assert api.core._cache["failBackoff"] >= api.core._CACHE_TTL_S
     # The event tick calls overview() every 1.5 s; the backoff must refuse a new fetch.
-    started = []
-    monkeypatch.setattr(api.snapshot, "threading", api.snapshot.threading)
     api.routes_scan.overview()
     api.routes_scan.overview()
     assert len(calls) == 1, f"{len(calls)} upstream fetches after one failure"
