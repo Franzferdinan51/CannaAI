@@ -128,6 +128,17 @@ def build_analysis_pack(
     except Exception as exc:  # noqa: BLE001 - a derivative failure must not abort the scan
         return {"available": False, "reason": f"cannot write analysis pack: {type(exc).__name__}: {exc}", "source": str(source)}
 
+PACK_VERSION = 1
+HOW_TO_READ = (
+    "analysisPack v1: call vision_analyze on `overview` for the whole-canopy verdict, then on the "
+    "`tiles` entry whose `box` [x1,y1,x2,y2] (source pixels) covers the area you need — tiles are "
+    "native resolution and each is under the vision embed budget. `native: false` means that image "
+    "was downscaled to fit. `exposure.warning` means the frame is clipped there; say so instead of "
+    "reading foliage in it. `underCanopy` (when present) is a separate bottom-up photo, not the same "
+    "frame."
+)
+
+
 def _write_pack(img, source: Path, target_dir: Path, stem: str, cols: int, rows: int,
                 width: int, height: int, long_edge: int, budget_bytes: int, Image) -> dict:
     """Encode and write overview + tiles. Raises on I/O or encoder failure; the
@@ -182,6 +193,8 @@ def _write_pack(img, source: Path, target_dir: Path, stem: str, cols: int, rows:
 
     return {
         "available": True,
+        "packVersion": PACK_VERSION,
+        "howToRead": HOW_TO_READ,
         "source": str(source),
         "sourceWidth": width,
         "sourceHeight": height,

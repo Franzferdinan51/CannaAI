@@ -751,15 +751,41 @@ function WebLinks({ webUrl }) {
   ] });
 }
 
-function Lightbox({ photo, onClose }) {
+function Lightbox({ photo, onClose, pack }) {
+  const dialogRef = useRef(null);
+  const closeRef = useRef(null);
+  const restoreRef = useRef(null);
+  const [showGrid, setShowGrid] = useState(false);
+  // Focus trap: move focus in on open, keep Tab inside, restore on close.
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    restoreRef.current = document.activeElement;
+    if (closeRef.current) closeRef.current.focus();
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
+      if (e.key !== 'Tab') return;
+      const root = dialogRef.current;
+      if (!root) return;
+      const focusables = root.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      const back = restoreRef.current;
+      if (back && typeof back.focus === 'function') back.focus();
+    };
   }, [onClose]);
   if (!photo) return null;
   const img = photo.image || {};
   const analysis = photo.analysis || null;
+  const grid = pack && pack.available && pack.grid ? pack.grid : null;
+  const stem = (v) => String(v || '').split('?')[0].split('/').pop().replace(/\.[a-z0-9]+$/i, '').toLowerCase();
+  const sameSource = grid && pack.source && stem(pack.source) && stem(img.url || '').includes(stem(pack.source));
+  const canGrid = Boolean(grid && (sameSource || !img.url));
   return jsx('div', {
     className: 'fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm',
     role: 'dialog',
@@ -767,6 +793,7 @@ function Lightbox({ photo, onClose }) {
     'aria-label': 'Plant photo',
     onClick: onClose,
     children: jsxs('div', {
+      ref: dialogRef,
       className: 'w-full max-w-4xl max-h-[90vh] overflow-auto rounded-2xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) p-3 space-y-3',
       onClick: (e) => e.stopPropagation(),
       children: [
@@ -775,9 +802,31 @@ function Lightbox({ photo, onClose }) {
             jsx('p', { className: 'font-semibold truncate', children: photo.plantName || 'Plant photo' }),
             jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: [img.capturedAt ? fmtDate(img.capturedAt) : null, img.description].filter(Boolean).join(' · ') }),
           ] }),
-          jsx('button', { type: 'button', onClick: onClose, 'aria-label': 'Close photo', className: 'grid h-8 w-8 place-items-center rounded-lg border border-(--ui-stroke-tertiary) text-(--ui-text-secondary) hover:text-(--ui-text-primary)', children: jsx(Glyph, { name: 'x', className: 'h-4 w-4' }) }),
+          jsxs('div', { className: 'flex items-center gap-1.5', children: [
+            canGrid ? jsx('button', {
+              type: 'button',
+              onClick: () => setShowGrid((v) => !v),
+              'aria-pressed': showGrid,
+              className: 'rounded-md border border-(--ui-stroke-tertiary) px-2 py-1 text-[11px] font-medium text-(--ui-text-secondary) hover:text-(--ui-text-primary)',
+              children: showGrid ? 'Hide tile grid' : 'Show tile grid',
+            }) : null,
+            jsx('button', { ref: closeRef, type: 'button', onClick: onClose, 'aria-label': 'Close photo', className: 'grid h-8 w-8 place-items-center rounded-lg border border-(--ui-stroke-tertiary) text-(--ui-text-secondary) hover:text-(--ui-text-primary)', children: jsx(Glyph, { name: 'x', className: 'h-4 w-4' }) }),
+          ] }),
         ] }),
-        jsx('img', { src: img.url, alt: 'Photo of ' + (photo.plantName || 'plant'), className: 'mx-auto max-h-[68vh] w-auto max-w-full rounded-xl border border-(--ui-stroke-tertiary) object-contain' }),
+        jsxs('div', { className: 'relative mx-auto w-fit max-w-full', children: [
+          jsx('img', { src: img.url, alt: 'Photo of ' + (photo.plantName || 'plant'), className: 'mx-auto block max-h-[68vh] w-auto max-w-full rounded-xl border border-(--ui-stroke-tertiary) object-contain' }),
+          (showGrid && canGrid) ? jsx('div', {
+            className: 'pointer-events-none absolute inset-0 grid',
+            style: { gridTemplateColumns: 'repeat(' + grid.cols + ', minmax(0, 1fr))', gridTemplateRows: 'repeat(' + grid.rows + ', minmax(0, 1fr))' },
+            'aria-hidden': true,
+            children: Array.from({ length: grid.cols * grid.rows }).map((_, i) => jsx('div', {
+              key: i,
+              style: { border: '1px dashed rgba(255,255,255,0.55)' },
+              className: 'text-[9px] leading-none text-white/80',
+              children: (Math.floor(i / grid.cols) + 1) + ',' + ((i % grid.cols) + 1),
+            })),
+          }) : null,
+        ] }),
         analysis ? jsxs('div', { className: 'rounded-xl border border-(--ui-stroke-tertiary) p-3 space-y-1', children: [
           jsxs('p', { className: 'text-[10.5px] uppercase tracking-wider text-(--ui-text-tertiary)', children: [
             'Latest analysis',
@@ -2525,7 +2574,15 @@ function Page({ ctx, mounted }) {
         }) })
       : null,
 
-    photo ? jsx(Lightbox, { photo, onClose: () => setPhoto(null) }) : null,
+    photo
+      ? jsx(Lightbox, {
+          photo,
+          onClose: () => setPhoto(null),
+          // Grid of the latest Hermes scan pack, if any: overlays tile boundaries.
+          pack: (scanState && scanState.data
+            && ((scanState.data.result && scanState.data.result.analysisPack) || scanState.data.analysisPack)) || null,
+        })
+      : null,
   ] });
 }
 

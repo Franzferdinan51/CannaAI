@@ -136,6 +136,7 @@ def _scan_public(state: dict) -> dict:
 
 
 _REPORT_MAX_BYTES = 2 * 1024 * 1024
+_pillow_warned = False
 
 
 def _write_scan_report(job_id: str, report: dict) -> Path | None:
@@ -240,6 +241,14 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
             raise RuntimeError("could not match the requested plant ("
                                + "; ".join(lookup_warnings) + ")")
         analysis_pack = _analysis_pack_for(chosen, sub_path)
+        pack_howto = analysis_pack.get("howToRead") if isinstance(analysis_pack, dict) else None
+        if isinstance(analysis_pack, dict) and analysis_pack.get("available") is False:
+            global _pillow_warned
+            reason = str(analysis_pack.get("reason") or "")
+            if "Pillow" in reason and not _pillow_warned:
+                _pillow_warned = True
+                _log.warning("analysis pack unavailable: %s — install it with: pip install pillow "
+                             "(the scan still works; vision gets the plain photo only)", reason)
         # Attach the fresh still to the plant as its primary photo — without
         # this the pane's "Latest photo" card (CannaAI /api/grow/today picks a
         # plant's isPrimary image first) stayed on the last CannaAI-model scan.
@@ -272,7 +281,8 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
             "instructions": ("Analyze the captured photo(s) with the current Hermes agent model; provide a detailed "
                              "grower assessment. analysisPack holds vision-ready derivatives: overview (1568 px, under "
                              "the embed budget) plus native-resolution grid tiles — use the tile(s) covering an apex "
-                             "node for node-level detail (pistils vs. pollen sacs)."),
+                             "node for node-level detail (pistils vs. pollen sacs)."
+                             + ("\n" + pack_howto if pack_howto else "")),
             "warnings": lookup_warnings,
         }
         report_path = _write_scan_report(job_id, report)

@@ -135,3 +135,34 @@ def test_pack_exposure_warning_appears_for_blown_highlights(pack, tmp_path):
     manifest = pack.build_analysis_pack(photo)
     assert manifest["available"] is True
     assert manifest.get("exposure", {}).get("warning"), manifest.get("exposure")
+
+
+def test_pack_manifest_describes_itself(pack, tmp_path):
+    """Item 10: the pack tells the model how to read it."""
+    photo = _write_photo(tmp_path / "shot-main.jpg", size=(1600, 1200))
+    manifest = pack.build_analysis_pack(photo)
+    assert manifest["packVersion"] == pack.PACK_VERSION == 1
+    howto = manifest["howToRead"]
+    assert "overview" in howto and "tiles" in howto and "box" in howto
+
+
+def test_pack_reports_missing_pillow_clearly(pack, tmp_path, monkeypatch):
+    """Item 8: a host without Pillow degrades with a readable reason."""
+    import sys
+
+    photo = tmp_path / "shot.jpg"
+    Image.new("RGB", (64, 64)).save(photo)
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    manifest = pack.build_analysis_pack(photo)
+    assert manifest["available"] is False
+    assert "Pillow unavailable" in manifest["reason"]
+
+
+def test_plugin_declares_the_optional_pillow_dependency():
+    """Item 8: declared in plugin.yaml (validated + surfaced by Hermes, never auto-installed)."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text()
+    assert "python_dependencies:" in text
+    block = text.split("python_dependencies:", 1)[1].split("provides_tools:", 1)[0]
+    assert "pillow" in block.lower(), block

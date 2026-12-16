@@ -1,5 +1,5 @@
 name: cannaai-system
-version: 1.3.2
+version: 1.3.3
 description: >-
   The CannaAI System as one Hermes toolset: AC Infinity controllers and
   the Spectron camera (readings, leaf temp/VPD, cloud photos, on-demand
@@ -18,6 +18,8 @@ manifest_version: 2
 api_version: 1
 requires_hermes: ">=0.22.2"
 tags: [grow, cannabis, ac-infinity, spectron, camera, sensors, vision]
+python_dependencies:
+  - 'pillow>=10'
 provides_tools:
   - cannaai_aci_status
   - cannaai_aci_program
