@@ -28,8 +28,9 @@ CODES: dict[str, tuple[bool, str]] = {
     ),
     "CANNAAI_AUTH": (
         False,
-        "CannaAI rejected the credentials. Set CANNAAI_API_TOKEN or cannaai_api_token; the token is only sent "
-        "over https:// or to 127.0.0.1, so a plain-http LAN address needs the token check turned off on CannaAI.",
+        "CannaAI rejected the credentials. Set CANNAAI_API_TOKEN, or write the token to "
+        "~/.hermes/secrets/cannaai_api_token; the token is only sent over https:// or to loopback, so a "
+        "plain-http LAN address needs the token check turned off on CannaAI (or CANNAAI_TRUST_PLAINTEXT_TOKEN=1).",
     ),
     "CANNAAI_OLD_BUILD": (
         False,

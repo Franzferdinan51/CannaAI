@@ -31,15 +31,26 @@ def _remote_writes_allowed() -> bool:
 
 
 def _host_is_local_or_private(host: str) -> bool:
-    """No client info (in-process caller) counts as local."""
+    """True for loopback / private / link-local / Tailscale peers.
+
+    Fails closed: an empty or unparsable peer is refused, like the host's own
+    boundary gate, because an empty peer can come from a proxy header. The
+    ASGI TestClient literal is the one exception — it never reaches a real
+    socket. An IPv4-mapped IPv6 peer (what every IPv4 client looks like to a
+    server started with `--host ::`) is unmapped first, so a tailnet write does
+    not silently 403 there.
+    """
     if not host:
+        return False
+    if host == "testclient":
         return True
-    if host in ("localhost", "testclient"):
+    if host == "localhost":
         return True
     try:
         addr = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
         return False
+    addr = getattr(addr, "ipv4_mapped", None) or addr
     if addr.version == 4 and addr in _TAILSCALE:
         return True
     return bool(addr.is_loopback or addr.is_private or addr.is_link_local)

@@ -1895,6 +1895,8 @@ function HealthReportsTab({ data, webUrl, prefs, update, scanState, onStartScan 
 
 function Page({ ctx, mounted }) {
   const [state, setState] = useState({ data: null, error: null, loading: true });
+  // Last time the /events socket delivered: read by the fallback REST timers.
+  const socketSeenRef = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(null);
@@ -2288,10 +2290,9 @@ function Page({ ctx, mounted }) {
   }, [pollScan, scanRunning]);
 
   // Push channel: the plugin's /events WebSocket sends an overview snapshot and
-  // scan-state changes as they happen. The timers below stay as a safety net and
-  // skip their tick while the socket is delivering, so a quiet socket (no host
-  // support, refused upgrade, dropped connection) degrades to the old polling.
-  const socketSeenRef = useRef(0);
+  // scan-state changes as they happen. socketSeenRef (declared with the state
+  // hooks above) lets the REST timers skip their tick while the socket delivers,
+  // so a quiet socket degrades to the old polling.
   useEffect(() => {
     if (!ctx || typeof ctx.socket !== 'function') return undefined;
     let dispose = null;
