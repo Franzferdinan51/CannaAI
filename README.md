@@ -131,3 +131,11 @@ environment variables or a `local_config.json` next to the plugin code
   and `mcp/server.py` (default `~/ac-infinity-tools`)
 - `ACI_MCP_SERVER` / `aci_mcp_server` — snapshot MCP server path
   (default `<ACI_HOME>/mcp/server.py`)
+
+### Optional: Pillow (vision analysis pack)
+
+The Hermes-agent scan writes an analysis pack (1568 px overview + native grid
+tiles under Hermes' 256 KiB vision budget) when **Pillow** is importable by the
+plugin host's Python (it is on the stock Hermes install). Without Pillow the
+scan still runs and the prompt says the pack is unavailable and to analyze the
+original photo directly.
