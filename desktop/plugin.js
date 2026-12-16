@@ -1935,7 +1935,10 @@ function Page({ ctx, mounted }) {
 
   useEffect(() => {
     if (!prefs.autoRefresh) return undefined;
-    const timer = setInterval(() => { void load(true); }, prefs.autoRefresh * 1000);
+    const timer = setInterval(() => {
+      if (Date.now() - socketSeenRef.current < 25000) return; // socket is current
+      void load(true);
+    }, prefs.autoRefresh * 1000);
     return () => clearInterval(timer);
   }, [load, prefs.autoRefresh]);
 
@@ -2276,9 +2279,34 @@ function Page({ ctx, mounted }) {
 
   useEffect(() => {
     if (!scanRunning) return undefined;
-    const timer = setInterval(() => { void pollScan(); }, 3000);
+    const timer = setInterval(() => {
+      if (Date.now() - socketSeenRef.current < 8000) return; // socket pushes scan state
+      void pollScan();
+    }, 3000);
     return () => clearInterval(timer);
   }, [pollScan, scanRunning]);
+
+  // Push channel: the plugin's /events WebSocket sends an overview snapshot and
+  // scan-state changes as they happen. The timers below stay as a safety net and
+  // skip their tick while the socket is delivering, so a quiet socket (no host
+  // support, refused upgrade, dropped connection) degrades to the old polling.
+  const socketSeenRef = useRef(0);
+  useEffect(() => {
+    if (!ctx || typeof ctx.socket !== 'function') return undefined;
+    let dispose = null;
+    try {
+      dispose = ctx.socket('/events', (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        socketSeenRef.current = Date.now();
+        if (msg.type === 'overview' && msg.data) {
+          setState({ data: msg.data, error: null, loading: false });
+        } else if (msg.type === 'scan' && msg.data) {
+          applyScanStatus(msg.data, false);
+        }
+      });
+    } catch { return undefined; }
+    return () => { try { if (dispose) dispose(); } catch { /* ignore */ } };
+  }, [ctx, applyScanStatus]);
 
   useEffect(() => {
     void loadModels(false);

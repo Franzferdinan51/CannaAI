@@ -65,7 +65,8 @@ snapshot = _part("snapshot")
 routes_actions = _part("routes_actions")
 routes_scan = _part("routes_scan")
 routes_config = _part("routes_config")
+routes_events = _part("routes_events")
 
 router = APIRouter()
-for _module in (routes_config, routes_actions, routes_scan):
+for _module in (routes_config, routes_actions, routes_scan, routes_events):
     router.include_router(_module.router)

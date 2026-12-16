@@ -154,3 +154,11 @@ original photo directly.
   loopback, RFC1918, link-local and Tailscale (`100.64.0.0/10`) clients; anything else gets HTTP 403 with a
   `REMOTE_WRITE_BLOCKED` code. Override for an unusual deployment with `CANNAAI_ALLOW_REMOTE_WRITES=1`.
 - **Probe** never follows a redirect, so the token cannot be forwarded to whatever host answers.
+
+### Live updates
+
+The pane opens a WebSocket at the plugin's `/events` route (the same channel the bundled kanban plugin uses) and
+receives an `overview` snapshot and `scan` state changes as they happen, so a finished scan appears without
+waiting for a poll tick. The upgrade goes through the host's canonical WebSocket gates (`_ws_auth_ok` and
+`_ws_request_is_allowed`); an older host or a host that refuses the upgrade simply leaves the pane on its
+existing timers — the REST poll stays as a safety net and skips ticks while the socket is delivering.
