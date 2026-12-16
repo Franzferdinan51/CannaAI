@@ -64,3 +64,24 @@ def test_one_failing_half_does_not_kill_the_other(api, monkeypatch):
     monkeypatch.setattr(api.routes_scan, "scan_status", lambda: {"status": "running"})
     out = api.routes_events._current_payloads()
     assert "overview" not in out and out["scan"] == {"status": "running"}
+
+
+def test_clock_derived_fields_do_not_count_as_a_change(api):
+    """Otherwise the socket would push a snapshot every tick (worse than polling)."""
+    fp = api.routes_events._fingerprint
+    a = {"reachable": True, "plants": [{"id": "p1", "healthScore": 80}], "cacheAgeSeconds": 1.2, "refreshing": False}
+    b = dict(a, cacheAgeSeconds=2.7)
+    assert fp("overview", a) == fp("overview", b), "cacheAgeSeconds must not trigger a push"
+    assert fp("overview", a) == fp("overview", dict(a, refreshing=True)), "refreshing is volatile too"
+    assert fp("overview", a) != fp("overview", dict(a, plants=[{"id": "p1", "healthScore": 81}]))
+
+    scan_a = {"status": "running", "jobId": "j1", "elapsedSeconds": 1.0}
+    scan_b = {"status": "running", "jobId": "j1", "elapsedSeconds": 4.5}
+    assert fp("scan", scan_a) == fp("scan", scan_b), "elapsedSeconds must not trigger a push"
+    done = {"status": "done", "jobId": "j1", "result": {"ok": True}}
+    assert fp("scan", scan_a) != fp("scan", done)
+
+
+def test_fingerprint_is_order_independent(api):
+    fp = api.routes_events._fingerprint
+    assert fp("overview", {"a": 1, "b": 2}) == fp("overview", {"b": 2, "a": 1})

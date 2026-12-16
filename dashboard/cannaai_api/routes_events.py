@@ -32,6 +32,21 @@ router = APIRouter()
 # module cache, so a check is a dict compare, not a round trip to CannaAI.
 _TICK_SECONDS = 1.5
 
+# Fields that move on their own (derived from the clock) and must not count as
+# "changed" — otherwise every tick would look like news and the socket would
+# push a full snapshot 40 times a minute, which is worse than the polling it
+# replaced. They are still sent in the payload; they just don't trigger a send.
+_VOLATILE = {
+    "overview": ("cacheAgeSeconds", "refreshing"),
+    "scan": ("elapsedSeconds",),
+}
+
+
+def _fingerprint(kind: str, payload: dict) -> str:
+    """Stable identity of a payload, ignoring clock-derived fields."""
+    drop = _VOLATILE.get(kind, ())
+    return json.dumps({k: v for k, v in payload.items() if k not in drop}, sort_keys=True, default=str)
+
 
 def _ws_authorized(ws: WebSocket) -> bool:
     """Authorise with the dashboard's canonical WS gates, like every core route."""
@@ -78,7 +93,7 @@ async def stream_events(ws: WebSocket):
                 pass
             payloads = await asyncio.to_thread(_current_payloads)
             for kind, payload in payloads.items():
-                blob = json.dumps(payload, sort_keys=True, default=str)
+                blob = _fingerprint(kind, payload)
                 if last.get(kind) != blob:
                     last[kind] = blob
                     await ws.send_json({"type": kind, "data": payload})
