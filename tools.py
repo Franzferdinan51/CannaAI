@@ -507,6 +507,11 @@ def _upload_plant_image(plant_id: str, image_path: Path, description: str) -> di
         return {"success": False, "error": str(e)[:300]}
 
 
+def _image_data_url(p: Path) -> str:
+    mime = mimetypes.guess_type(p.name)[0] or "image/jpeg"
+    return f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode()
+
+
 def cannaai_scan(args, **kwargs) -> str:
     """Take a fresh Spectron photo, analyze it in CannaAI, return the full report."""
     camera = str(args.get("camera") or "main").strip().lower()
@@ -522,6 +527,24 @@ def cannaai_scan(args, **kwargs) -> str:
     if not image_path.exists():
         return _err(f"snapshot photo missing on disk: {image_path}")
 
+    # Two-view (v1.2.3): a main scan also carries the under-canopy still.
+    # The snapshot rig captures main + sub in one call, so the sub path is
+    # already in this result — no second snapshot needed. A missing or
+    # unreadable sub still degrades to a single-view scan with a note,
+    # never a failed scan.
+    under_canopy_path: Path | None = None
+    under_canopy_note = None
+    if camera == "main":
+        sub_str = _extract_snapshot_path(structured, snap_text, "sub")
+        if sub_str:
+            sub_path = Path(sub_str).expanduser()
+            if sub_path.exists():
+                under_canopy_path = sub_path
+            else:
+                under_canopy_note = f"under-canopy photo missing on disk: {sub_path}; single-view scan"
+        else:
+            under_canopy_note = "snapshot returned no under-canopy (sub) photo; single-view scan"
+
     plant, active_plants = _find_plant(args)
     temperature, humidity = _latest_environment()
     if args.get("temperature") is not None:
@@ -536,6 +559,11 @@ def cannaai_scan(args, **kwargs) -> str:
         "leafSymptoms": (args.get("leafSymptoms") or "").strip() or "No symptoms specified",
         "observationScope": "single-plant" if plant else "multiple-plants",
     }
+    if under_canopy_path is not None:
+        try:
+            body["underCanopyImage"] = _image_data_url(under_canopy_path)
+        except Exception as e:
+            under_canopy_note = f"could not read under-canopy photo {under_canopy_path}: {e}; single-view scan"
     if plant:
         body["plantId"] = plant.get("id")
         strain_val = plant.get("strain")
@@ -593,6 +621,19 @@ def cannaai_scan(args, **kwargs) -> str:
             if issues_out:
                 break
 
+    # Score-integrity fields (CannaAI backend fix, 2026-12-15): surface the
+    # canned-verdict flag, and when the deterministic environment cap moved
+    # the score, the model's raw score next to the capped healthScore. The
+    # fields may sit on the analysis object or the response top level.
+    env_cap = analysis.get("environmentCap")
+    if not isinstance(env_cap, dict) and isinstance(data, dict):
+        env_cap = data.get("environmentCap")
+    if not isinstance(env_cap, dict):
+        env_cap = {}
+    canned = analysis.get("cannedSuspected")
+    if canned is None and isinstance(data, dict):
+        canned = data.get("cannedSuspected")
+
     summary = {
         "diagnosis": analysis.get("diagnosis"),
         "healthScore": analysis.get("healthScore"),
@@ -602,7 +643,13 @@ def cannaai_scan(args, **kwargs) -> str:
         "issues": issues_out[:12],
         "model": meta.get("model"),
         "provider": provider_block.get("used"),
+        "cannedSuspected": bool(canned),
     }
+    if env_cap.get("capApplied"):
+        summary["modelScore"] = env_cap.get("modelScore")
+        summary["healthScoreNote"] = (
+            "healthScore was capped by the deterministic environment cap; "
+            "modelScore is the model's raw (uncapped) score")
 
     plant_out = None
     if plant:
@@ -628,7 +675,9 @@ def cannaai_scan(args, **kwargs) -> str:
             "scanId": scan_id,
             "capturedAt": now.isoformat(),
             "camera": camera,
-            "photo": {"path": str(image_path), "bytes": image_path.stat().st_size},
+            "photo": {"path": str(image_path), "bytes": image_path.stat().st_size,
+                      "underCanopyPath": str(under_canopy_path) if under_canopy_path else None,
+                      "underCanopyNote": under_canopy_note},
             "plant": plant_out,
             "environment": {"temperature": temperature, "humidity": humidity},
             "summary": summary,
@@ -642,7 +691,9 @@ def cannaai_scan(args, **kwargs) -> str:
         "scanId": scan_id,
         "capturedAt": now.isoformat(),
         "camera": camera,
-        "photo": {"mainPath": image_path_str, "path": str(image_path), "bytes": image_path.stat().st_size},
+        "photo": {"mainPath": image_path_str, "path": str(image_path), "bytes": image_path.stat().st_size,
+                  "underCanopyPath": str(under_canopy_path) if under_canopy_path else None},
+        "underCanopyNote": under_canopy_note,
         "plant": plant_out,
         "activePlants": [{"id": p.get("id"), "name": p.get("name")} for p in active_plants],
         "environment": {"temperature": temperature, "humidity": humidity},
@@ -683,6 +734,24 @@ def cannaai_analyze(args, **kwargs) -> str:
         "leafSymptoms": (args.get("leafSymptoms") or "").strip()
         or "No symptoms specified",
     }
+    # Two-view (v1.2.3): the backend analyzes an under-canopy companion
+    # photo alongside the main one when it gets `underCanopyImage`. An
+    # explicit under_canopy_image_path wins; otherwise auto-pair by the
+    # Spectron naming convention — '<name>-spectron.jpg' sits next to
+    # '<name>-spectron-bottom.jpg'. A missing sibling is not an error:
+    # the analysis just runs single-view.
+    under_arg = (args.get("under_canopy_image_path") or "").strip()
+    under_path: Path | None = None
+    if under_arg:
+        under_path = Path(under_arg).expanduser()
+        if not under_path.exists():
+            return _err(f"under-canopy image not found: {under_path}")
+    elif p.name.endswith("-spectron.jpg"):
+        sibling = p.with_name(p.name[: -len("-spectron.jpg")] + "-spectron-bottom.jpg")
+        if sibling.exists():
+            under_path = sibling
+    if under_path is not None:
+        body["underCanopyImage"] = _image_data_url(under_path)
     for key in ("strain", "growthStage", "plantId"):
         if args.get(key):
             body[key] = args[key]
@@ -847,7 +916,7 @@ CANNAI_ALERTS = {
 
 CANNAI_SCAN = {
     "name": "cannaai_scan",
-    "description": "One-step CannaAI plant scan: takes a FRESH on-demand photo with the Spectron tent camera, sends it to CannaAI's vision analysis (using the currently selected analysis model and live tent temp/RH), attaches the photo and result to the plant, and returns the FULL structured health report to you (diagnosis, health score, severity, confidence, detected issues, detailed report fields, recommendations, photo path, and a saved full-report JSON path). Takes about 1–6 minutes because the camera rig boots an emulator and the vision model runs. Use when the user asks to scan a plant, scan the tent, take a photo and analyze it, or run a CannaAI health check.",
+    "description": "One-step CannaAI plant scan: takes a FRESH on-demand photo with the Spectron tent camera, sends it to CannaAI's vision analysis (using the currently selected analysis model and live tent temp/RH), attaches the photo and result to the plant, and returns the FULL structured health report to you (diagnosis, health score, severity, confidence, detected issues, detailed report fields, recommendations, photo path, and a saved full-report JSON path). A 'main' scan is two-view: the under-canopy (sub) still from the same snapshot rides along as a second view so lower-canopy symptoms are visible to the model (noted in the result if the sub still is unavailable). The summary carries cannedSuspected (true when the model's verdict looks like a repeat of previous runs) and, when the backend's deterministic environment cap moved the score, modelScore with a note that healthScore was climate-capped. Takes about 1–6 minutes because the camera rig boots an emulator and the vision model runs. Use when the user asks to scan a plant, scan the tent, take a photo and analyze it, or run a CannaAI health check.",
     "parameters": {"type": "object", "properties": {
         "plantName": {"type": "string", "description": "Optional plant name to target (e.g. 'PK2-4'). Exact or partial match. If omitted and only one plant is active, that plant is used; otherwise the scan runs unattached and returns the active plant list."},
         "plantId": {"type": "string", "description": "Optional CannaAI plant id to target (takes priority over plantName)."},
@@ -865,9 +934,10 @@ CANNAI_SCAN = {
 
 CANNAI_ANALYZE = {
     "name": "cannaai_analyze",
-    "description": "Run CannaAI's vision analysis on a plant photo stored on this machine. Returns the structured diagnosis (health score, issues, recommendations). Can take up to a few minutes. If the model returns near-valid JSON with small syntax defects, the app's repair pass salvages it; a score-0 result with an 'Unstructured AI response' issue means the response could not be parsed — report that plainly instead of treating 0 as a health score.",
+    "description": "Run CannaAI's vision analysis on a plant photo stored on this machine. Returns the structured diagnosis (health score, issues, recommendations). Two-view: pass under_canopy_image_path for an under-canopy companion photo and both views are analyzed together; a Spectron '<name>-spectron.jpg' photo also auto-pairs its '<name>-spectron-bottom.jpg' sibling when one sits next to it. Can take up to a few minutes. If the model returns near-valid JSON with small syntax defects, the app's repair pass salvages it; a score-0 result with an 'Unstructured AI response' issue means the response could not be parsed — report that plainly instead of treating 0 as a health score.",
     "parameters": {"type": "object", "properties": {
         "image_path": {"type": "string", "description": "Path to the photo file on this machine."},
+        "under_canopy_image_path": {"type": "string", "description": "Optional path to an under-canopy companion photo of the same plants; sent with the main photo for a two-view analysis. Spectron '-spectron.jpg' photos auto-pair their '-spectron-bottom.jpg' sibling even without this arg."},
         "leafSymptoms": {"type": "string", "description": "What the grower is seeing on the leaves, if anything. The analyze API requires this field; it defaults to 'No symptoms specified' when omitted."},
         "temperature": {"type": "number", "description": "Optional current air temperature in °F at the plant. Pass it when you have it (e.g. from cannaai_aci_status in the same check) — the analysis scores environment optimality and scores conservatively without env data."},
         "humidity": {"type": "number", "description": "Optional current relative humidity % at the plant. Same note as temperature."},
