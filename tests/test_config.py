@@ -69,10 +69,10 @@ def test_never_raises_on_hostile_input(api):
 
 def test_url_precedence_env_over_config_over_default(api, monkeypatch):
     """CANNAAI_URL / CANNAI_URL beats local_config.json, which beats the default."""
-    saved_cfg = api._CONFIG_PATH
-    tmp_cfg = saved_cfg.parent / "local_config.json"
     monkeypatch.delenv("CANNAAI_URL", raising=False)
     monkeypatch.delenv("CANNAI_URL", raising=False)
+    # Never depend on a real local_config.json sitting next to the plugin.
+    monkeypatch.setattr(api, "_config", lambda: {})
     assert api._cannai_url() == "http://127.0.0.1:3000"
 
     monkeypatch.setattr(api, "_config", lambda: {"cannai_url": "http://10.0.0.5:3000/"})
