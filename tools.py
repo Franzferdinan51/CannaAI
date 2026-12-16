@@ -52,9 +52,27 @@ def _local_config() -> dict:
     return {}
 
 
+_URL_KEYS = ("cannai_url", "cannaai_url", "url")
+_DEFAULT_URL = "http://127.0.0.1:3000"
+
+
 def _cannai_url() -> str:
-    url = os.environ.get("CANNAI_URL") or _local_config().get("cannai_url")
-    return (url or "http://localhost:3000").rstrip("/")
+    """Effective CannaAI base URL. Same precedence as dashboard/plugin_api.py:
+    CANNAAI_URL | CANNAI_URL  >  local_config.json  >  default."""
+    env = (os.environ.get("CANNAAI_URL") or os.environ.get("CANNAI_URL") or "").strip()
+    if env:
+        return env.rstrip("/")
+    cfg = _local_config()
+    for key in _URL_KEYS:
+        value = str(cfg.get(key) or "").strip()
+        if value:
+            return value.rstrip("/")
+    return _DEFAULT_URL
+
+
+def _auth_headers() -> dict:
+    token = (os.environ.get("CANNAAI_API_TOKEN") or "").strip()
+    return {"Authorization": f"Bearer {token}", "X-CannaAI-API-Token": token} if token else {}
 
 
 def _aci_home() -> Path | None:
@@ -133,7 +151,7 @@ def _http(method: str, path: str, body: dict | None = None, timeout: int = 60):
     """One HTTP call to the CannaAI backend. Returns (status, parsed-or-text)."""
     url = _cannai_url() + path
     data = None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", **_auth_headers()}
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
@@ -249,7 +267,10 @@ def spectron_sensors(args, **kwargs) -> str:
 
 
 def spectron_photos(args, **kwargs) -> str:
-    days = int(args.get("days") or 1)
+    try:
+        days = int(args.get("days") or 1)
+    except (TypeError, ValueError):
+        return _err("days must be a whole number between 1 and 31")
     argv = ["--days", str(max(1, min(days, 31)))]
     if args.get("download_dir"):
         argv += ["--download", str(Path(str(args["download_dir"])).expanduser())]
@@ -293,7 +314,8 @@ def spectron_snapshot(args, **kwargs) -> str:
         if not msg:
             return _err("snapshot MCP server closed the stream")
         result = msg.get("result") or {}
-        texts = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
+        texts = [c.get("text", "") for c in result.get("content", [])
+                 if isinstance(c, dict) and c.get("type") == "text"]
         return _clip("\n".join(texts) or json.dumps(result, default=str))
     except Exception as e:
         return _err(f"spectron_snapshot failed: {type(e).__name__}: {e}")
@@ -315,7 +337,13 @@ def aci_set_port(args, **kwargs) -> str:
         return _err("controller and port are required")
     argv = ["set", controller, str(port)]
     if args.get("level") is not None:
-        argv += ["--level", str(int(args["level"]))]
+        try:
+            level = int(args["level"])
+        except (TypeError, ValueError):
+            return _err("level must be a whole number (e.g. 5)")
+        if level < 0 or level > 10:
+            return _err("level must be between 0 and 10")
+        argv += ["--level", str(level)]
     elif args.get("on"):
         argv += ["--on"]
     elif args.get("off"):
@@ -476,18 +504,24 @@ def _upload_plant_image(plant_id: str, image_path: Path, description: str) -> di
     except Exception as e:
         return {"success": False, "error": f"could not read photo: {e}"}
     parts: list[bytes] = []
+
+    def clean(value: str) -> str:
+        """A CR/LF or a quote in a header value would corrupt the multipart body."""
+        return str(value).replace("\r", " ").replace("\n", " ").replace('"', "'")[:500]
+
     def field(name: str, value: str):
-        parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").encode())
+        parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{clean(value)}\r\n").encode())
     field("description", description[:500])
     field("type", "overview")
     field("isPrimary", "true")
-    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{image_path.name}\"\r\nContent-Type: {mime}\r\n\r\n").encode() + raw + b"\r\n")
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{clean(image_path.name)}\"\r\nContent-Type: {mime}\r\n\r\n").encode() + raw + b"\r\n")
     parts.append(f"--{boundary}--\r\n".encode())
     body = b"".join(parts)
     url = _cannai_url() + "/api/plants/" + urllib.parse.quote(plant_id, safe="") + "/images"
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "Accept": "application/json",
+        **_auth_headers(),
     })
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
@@ -553,7 +587,9 @@ def cannaai_scan(args, **kwargs) -> str:
         humidity = args.get("humidity")
 
     mime = mimetypes.guess_type(image_path.name)[0] or "image/jpeg"
-    data_url = f"data:{mime};base64," + base64.b64encode(image_path.read_bytes()).decode()
+    photo_bytes = base64.b64encode(image_path.read_bytes())
+    photo_size = image_path.stat().st_size  # snapshot now: the file may vanish mid-POST
+    data_url = f"data:{mime};base64," + photo_bytes.decode()
     body: dict = {
         "plantImage": data_url,
         "leafSymptoms": (args.get("leafSymptoms") or "").strip() or "No symptoms specified",
@@ -675,7 +711,7 @@ def cannaai_scan(args, **kwargs) -> str:
             "scanId": scan_id,
             "capturedAt": now.isoformat(),
             "camera": camera,
-            "photo": {"path": str(image_path), "bytes": image_path.stat().st_size,
+            "photo": {"path": str(image_path), "bytes": photo_size,
                       "underCanopyPath": str(under_canopy_path) if under_canopy_path else None,
                       "underCanopyNote": under_canopy_note},
             "plant": plant_out,
@@ -691,7 +727,7 @@ def cannaai_scan(args, **kwargs) -> str:
         "scanId": scan_id,
         "capturedAt": now.isoformat(),
         "camera": camera,
-        "photo": {"mainPath": image_path_str, "path": str(image_path), "bytes": image_path.stat().st_size,
+        "photo": {"mainPath": image_path_str, "path": str(image_path), "bytes": photo_size,
                   "underCanopyPath": str(under_canopy_path) if under_canopy_path else None},
         "underCanopyNote": under_canopy_note,
         "plant": plant_out,

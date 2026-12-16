@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import tempfile
 import threading
 import time
 import urllib.error
@@ -34,7 +35,8 @@ _HTTP_TIMEOUT_S = 7.0
 _DISK_CACHE_PATH = Path.home() / ".hermes" / "cache" / "cannaai-system-last-snapshot.json"
 
 _lock = threading.Lock()
-_cache: dict = {"data": None, "at": 0.0, "refreshing": False}
+_cache: dict = {"data": None, "at": 0.0, "refreshing": False, "generation": 0, "syncing": False}
+_config_write_lock = threading.Lock()
 
 _REVENUE_CATEGORIES = {"revenue", "sale", "sales", "income"}
 
@@ -74,14 +76,29 @@ def _cannai_web_url() -> str:
     return base
 
 
-def _auth_headers() -> dict:
+def _auth_headers(url: str = "") -> dict:
+    """Bearer headers for CannaAI, only over a channel that can carry them.
+
+    The token goes out for https anywhere, and for plain http only to this
+    machine — never in clear text across a LAN/Tailscale hop to a configured
+    http:// address."""
     token = (os.environ.get("CANNAAI_API_TOKEN") or "").strip()
-    return {"Authorization": f"Bearer {token}", "X-CannaAI-API-Token": token} if token else {}
+    if not token:
+        return {}
+    target = url or _cannai_url()
+    try:
+        parts = urllib.parse.urlsplit(target)
+        scheme, host = parts.scheme, (parts.hostname or "").lower()
+    except Exception:  # noqa: BLE001 - an unparsable URL gets no credentials
+        return {}
+    if scheme == "https" or host in ("localhost", "127.0.0.1", "::1"):
+        return {"Authorization": f"Bearer {token}", "X-CannaAI-API-Token": token}
+    return {}
 
 
 def _get_json(path: str, timeout: float = _HTTP_TIMEOUT_S):
     url = _cannai_url() + path
-    req = urllib.request.Request(url, headers={"Accept": "application/json", **_auth_headers()})
+    req = urllib.request.Request(url, headers={"Accept": "application/json", **_auth_headers(url)})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "replace"))
 
@@ -89,7 +106,7 @@ def _get_json(path: str, timeout: float = _HTTP_TIMEOUT_S):
 def _send_json(method: str, path: str, body: dict | None = None, timeout: float = _HTTP_TIMEOUT_S):
     url = _cannai_url() + path
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Accept": "application/json", **_auth_headers()}
+    headers = {"Accept": "application/json", **_auth_headers(url)}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -115,6 +132,9 @@ def _invalidate_cache() -> None:
     with _lock:
         _cache["data"] = None
         _cache["at"] = 0.0
+        # Bump the generation so an in-flight refresh that started BEFORE the
+        # mutation cannot commit its pre-mutation snapshot as fresh.
+        _cache["generation"] = int(_cache.get("generation") or 0) + 1
 
 
 def _save_disk_cache(data: dict) -> None:
@@ -589,6 +609,8 @@ def _fetch_snapshot() -> dict:
 
 
 def _refresh_worker() -> None:
+    with _lock:
+        generation = int(_cache.get("generation") or 0)
     try:
         data = _fetch_snapshot()
         has_payload = bool(data.get("today") or data.get("plants") or data.get("alerts") or data.get("sensors"))
@@ -597,6 +619,8 @@ def _refresh_worker() -> None:
             # snapshot from disk with stale=true instead of an empty shell.
             raise RuntimeError("; ".join(data.get("errors") or ["CannaAI unreachable"])[:160])
         with _lock:
+            if int(_cache.get("generation") or 0) != generation:
+                return  # invalidated mid-flight: this snapshot predates the change
             _cache["data"] = data
             _cache["at"] = time.time()
         _save_disk_cache(data)
@@ -615,8 +639,9 @@ def _refresh_worker() -> None:
             "fetchedAt": previous.get("fetchedAt") or datetime.now(timezone.utc).isoformat(),
         }
         with _lock:
-            _cache["data"] = fallback
-            _cache["at"] = time.time()
+            if int(_cache.get("generation") or 0) == generation and _cache.get("data") is None:
+                _cache["data"] = fallback
+                _cache["at"] = time.time()
     finally:
         with _lock:
             _cache["refreshing"] = False
@@ -658,17 +683,31 @@ def _normalize_cannai_url(raw: str) -> tuple[str | None, str | None]:
         return "", None
     if len(text) > 300:
         return None, "URL is too long"
+    if any(ch.isspace() or ord(ch) < 32 for ch in text):
+        return None, "URL must not contain spaces or control characters"
+    if "@" in text.split("://", 1)[-1].split("/", 1)[0]:
+        return None, "URL must not embed a username or password — put credentials in CANNAAI_API_TOKEN"
     if "://" not in text:
         text = "http://" + text
-    parsed = urllib.parse.urlsplit(text)
+    try:
+        parsed = urllib.parse.urlsplit(text)
+        port = parsed.port  # raises ValueError on a non-numeric / out-of-range port
+    except ValueError:
+        return None, "URL is malformed (check the brackets and the port number)"
     if parsed.scheme not in ("http", "https"):
         return None, "URL must start with http:// or https://"
     if not parsed.hostname:
         return None, "URL has no host (try 192.168.1.50:3000)"
+    if port is not None and not (0 < port < 65536):
+        return None, "Port must be between 1 and 65535"
     if parsed.query or parsed.fragment:
         return None, "URL must not include a query string or fragment"
     path = parsed.path.rstrip("/")
-    return f"{parsed.scheme}://{parsed.netloc}{path}", None
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        host = "[" + host + "]"  # IPv6 literal
+    netloc = host + (f":{port}" if port else "")
+    return f"{parsed.scheme}://{netloc}{path}", None
 
 
 def _connection_state() -> dict:
@@ -693,26 +732,68 @@ def _connection_state() -> dict:
     }
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects for the probe: a redirect would forward the configured
+    API token headers to whatever host answered (urllib re-sends them)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
 def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
-    """One reachability probe against ``base_url`` — answers, never raises."""
+    """Probe ``base_url`` for CannaAI — answers, never raises.
+
+    Distinguishes three things the UI must not conflate: nothing answered
+    (reachable False), something answered but not as CannaAI / not authorised
+    (reachable True, verified False, with authRequired / note), and a verified
+    CannaAI (2xx on /api/health, or a 404 health on an older build followed by
+    a 2xx/401 on a known CannaAI route)."""
     probe_url = base_url.rstrip("/") + "/api/health"
-    req = urllib.request.Request(probe_url, headers={"Accept": "application/json", **_auth_headers()})
+    req = urllib.request.Request(probe_url, headers={"Accept": "application/json", **_auth_headers(probe_url)})
+    opener = urllib.request.build_opener(_NoRedirect())
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             payload = None
             try:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             except Exception:  # noqa: BLE001 - a non-JSON 200 still means reachable
                 payload = None
-            return {"reachable": True, "status": resp.status, "url": probe_url,
+            return {"reachable": True, "verified": True, "status": resp.status, "url": probe_url,
+                    "authRequired": False,
                     "service": (payload or {}).get("service") if isinstance(payload, dict) else None}
     except urllib.error.HTTPError as exc:
-        # Any HTTP answer means something is listening on that address.
-        return {"reachable": exc.code < 500, "status": exc.code, "url": probe_url,
-                "error": f"HTTP {exc.code}" if exc.code >= 500 else None}
+        code = exc.code
+        if 300 <= code < 400:
+            return {"reachable": True, "verified": False, "status": code, "url": probe_url, "authRequired": False,
+                    "error": "That address redirects (HTTP %d) — enter the final URL instead." % code}
+        if code in (401, 403):
+            return {"reachable": True, "verified": True, "status": code, "url": probe_url,
+                    "authRequired": True,
+                    "error": "CannaAI answered but rejected the credentials (HTTP %d) — set CANNAAI_API_TOKEN." % code}
+        if code == 404:
+            # An older CannaAI has no /api/health; any known route answering proves it.
+            fallback_url = base_url.rstrip("/") + "/api/plants"
+            fb = urllib.request.Request(fallback_url, headers={"Accept": "application/json", **_auth_headers(fallback_url)})
+            try:
+                with opener.open(fb, timeout=timeout) as resp2:
+                    return {"reachable": True, "verified": True, "status": resp2.status, "url": fallback_url,
+                            "authRequired": False, "note": "CannaAI build without /api/health; /api/plants answered"}
+            except urllib.error.HTTPError as exc2:
+                if exc2.code in (401, 403):
+                    return {"reachable": True, "verified": True, "status": exc2.code, "url": fallback_url,
+                            "authRequired": True,
+                            "error": "CannaAI answered but rejected the credentials (HTTP %d) — set CANNAAI_API_TOKEN." % exc2.code}
+                return {"reachable": True, "verified": False, "status": code, "url": probe_url, "authRequired": False,
+                        "error": "Something answered at this address, but it does not look like CannaAI (%s → HTTP %d / %d)." % (probe_url, code, exc2.code)}
+            except Exception:  # noqa: BLE001
+                return {"reachable": True, "verified": False, "status": code, "url": probe_url, "authRequired": False,
+                        "error": "Something answered at this address, but it does not look like CannaAI (HTTP 404 on %s)." % probe_url}
+        return {"reachable": code < 500, "verified": False, "status": code, "url": probe_url,
+                "authRequired": False, "error": f"HTTP {code} from {probe_url}"}
     except Exception as exc:  # noqa: BLE001 - surfaced in the payload
         reason = getattr(exc, "reason", None) or str(exc)
-        return {"reachable": False, "status": None, "url": probe_url, "error": str(reason)[:160]}
+        return {"reachable": False, "verified": False, "status": None, "url": probe_url, "authRequired": False,
+                "error": str(reason)[:160]}
 
 
 @router.get("/config")
@@ -734,29 +815,61 @@ def set_config(payload: dict | None = Body(default=None)):
     url, err = _normalize_cannai_url(str(payload.get("cannaiUrl") or ""))
     if err:
         return {"success": False, "error": err}
-    try:
-        cfg = json.loads(_CONFIG_PATH.read_text()) if _CONFIG_PATH.exists() else {}
-        if not isinstance(cfg, dict):
+    with _config_write_lock:
+        try:
+            raw_cfg = _CONFIG_PATH.read_text() if _CONFIG_PATH.exists() else ""
+        except OSError as exc:  # noqa: BLE001 - reported to the panel
+            return {"success": False, "error": f"could not read local_config.json: {exc}"}
+        if raw_cfg.strip():
+            try:
+                cfg = json.loads(raw_cfg)
+            except Exception:  # noqa: BLE001 - refuse rather than overwrite someone's settings
+                return {"success": False,
+                        "error": "local_config.json is not valid JSON — repair or remove it before changing the address (it was not overwritten)"}
+            if not isinstance(cfg, dict):
+                return {"success": False, "error": "local_config.json is not a JSON object — repair or remove it (it was not overwritten)"}
+        else:
             cfg = {}
-    except Exception:  # noqa: BLE001 - a corrupt config is replaced, not trusted
-        cfg = {}
-    for key in _CANNAI_URL_KEYS:
-        cfg.pop(key, None)
-    if url:
-        cfg["cannai_url"] = url
-    try:
-        _CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _CONFIG_PATH.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(cfg, indent=2) + "\n")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, _CONFIG_PATH)
-    except Exception as exc:  # noqa: BLE001 - reported to the panel
-        return {"success": False, "error": f"could not write local_config.json: {exc}"}
+        for key in _CANNAI_URL_KEYS:
+            cfg.pop(key, None)
+        if url:
+            cfg["cannai_url"] = url
+        tmp_path = None
+        try:
+            _CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            # mkstemp: unique name (no two writers share a temp file) created 0600
+            # BEFORE any bytes land, then an atomic replace.
+            fd, tmp_path = tempfile.mkstemp(prefix=".local_config.", suffix=".tmp", dir=str(_CONFIG_PATH.parent))
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, (json.dumps(cfg, indent=2) + "\n").encode("utf-8"))
+            finally:
+                os.close(fd)
+            os.replace(tmp_path, _CONFIG_PATH)
+            tmp_path = None
+        except Exception as exc:  # noqa: BLE001 - reported to the panel
+            return {"success": False, "error": f"could not write local_config.json: {exc}"}
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
     _invalidate_cache()
     state = _connection_state()
     probe = _probe_cannai(state["cannaiUrl"]) if url else None
-    message = ("Saved. Overridden by CANNAAI_URL in the environment." if state["envOverride"]
-               else ("Saved and reachable." if probe and probe["reachable"] else "Saved."))
+    if state["envOverride"]:
+        message = "Saved. Overridden by CANNAAI_URL in the environment."
+    elif not probe:
+        message = "Saved."
+    elif probe.get("verified") and not probe.get("authRequired"):
+        message = "Saved and reachable."
+    elif probe.get("authRequired"):
+        message = "Saved, but CannaAI rejected the credentials."
+    elif probe.get("reachable"):
+        message = "Saved, but that address does not look like CannaAI."
+    else:
+        message = "Saved, but nothing answered at that address."
     return {"success": True, "connection": state, "probe": probe, "message": message}
 
 
@@ -1125,16 +1238,47 @@ def _analysis_pack_for(chosen: str, sub_path: str | None) -> dict:
         mod = _load_analysis_pack()
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "reason": f"analysis_pack unavailable: {exc}"}
-    pack = mod.build_analysis_pack(chosen)
-    if pack.get("available") and sub_path:
-        pack["underCanopy"] = mod.build_analysis_pack(sub_path)
+    try:
+        pack = mod.build_analysis_pack(chosen)
+    except Exception as exc:  # noqa: BLE001 - a derivative failure must not abort the scan
+        return {"available": False, "reason": f"analysis pack failed: {type(exc).__name__}: {exc}"}
+    # Under-canopy view only when it is a DIFFERENT file: an under-canopy capture
+    # (camera=sub) has chosen == sub_path, so it must not be packed twice and
+    # mislabelled as the canopy view.
+    if pack.get("available") and sub_path and str(Path(sub_path).resolve()) != str(Path(chosen).resolve()):
+        try:
+            pack["underCanopy"] = mod.build_analysis_pack(sub_path)
+        except Exception as exc:  # noqa: BLE001
+            pack["underCanopy"] = {"available": False, "reason": f"under-canopy pack failed: {type(exc).__name__}: {exc}"}
     return pack
+
+
+def _write_private_json(path: Path, payload) -> None:
+    """Atomic write of a private artifact: unique 0600 temp file, then replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, json.dumps(payload, default=str, indent=2).encode("utf-8"))
+        os.close(fd)
+        fd = -1
+        os.replace(tmp, path)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def _persist_scan_state(state: dict) -> None:
     try:
-        _SCAN_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _SCAN_STATE_PATH.write_text(json.dumps(state, default=str))
+        _write_private_json(_SCAN_STATE_PATH, state)
     except Exception:
         pass
 
@@ -1249,8 +1393,12 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
         }
         report_dir = Path.home() / ".hermes" / "cache" / "cannaai-scans"
         report_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(report_dir, 0o700)
+        except OSError:
+            pass
         report_path = report_dir / f"hermes-scan-{job_id}.json"
-        report_path.write_text(json.dumps(report, default=str, indent=2))
+        _write_private_json(report_path, report)
         result = {
             "success": True,
             "agentAnalyze": True,
@@ -1273,6 +1421,8 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
             "fullReportPath": str(report_path),
         }
         with _scan_lock:
+            if _scan_state.get("jobId") not in (None, job_id):
+                return  # a newer job replaced this one
             _scan_state.update({
                 "status": "done",
                 "scanning": False,
@@ -1285,6 +1435,8 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
         _invalidate_cache()
     except Exception as exc:  # noqa: BLE001
         with _scan_lock:
+            if _scan_state.get("jobId") not in (None, job_id):
+                return  # a newer job replaced this one
             _scan_state.update({
                 "status": "error",
                 "scanning": False,
@@ -1322,6 +1474,8 @@ def _run_scan_job(job_id: str, args: dict) -> None:
         if not parsed.get("success"):
             raise RuntimeError(str(parsed.get("error") or "scan failed")[:400])
         with _scan_lock:
+            if _scan_state.get("jobId") not in (None, job_id):
+                return  # a newer job replaced this one
             _scan_state.update({
                 "status": "done",
                 "scanning": False,
@@ -1334,6 +1488,8 @@ def _run_scan_job(job_id: str, args: dict) -> None:
         _invalidate_cache()
     except Exception as exc:  # noqa: BLE001
         with _scan_lock:
+            if _scan_state.get("jobId") not in (None, job_id):
+                return  # a newer job replaced this one
             _scan_state.update({
                 "status": "error",
                 "scanning": False,
@@ -1349,9 +1505,6 @@ def start_scan(payload: dict | None = Body(default=None)):
     """Start a fresh Spectron + CannaAI analysis in the background; poll /scan/status."""
     _load_scan_state_from_disk()
     payload = payload if isinstance(payload, dict) else {}
-    with _scan_lock:
-        if _scan_state.get("status") == "running" and _scan_state.get("scanning"):
-            return {"success": True, "scanning": True, "alreadyRunning": True, "jobId": _scan_state.get("jobId")}
     camera = str(payload.get("camera") or "main").strip().lower()
     if camera not in ("main", "sub"):
         return {"success": False, "error": "camera must be 'main' or 'sub'"}
@@ -1362,7 +1515,11 @@ def start_scan(payload: dict | None = Body(default=None)):
         if value:
             args[key] = value[:max_len]
     job_id = "scan-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + os.urandom(2).hex()
+    # The running check and the reservation happen under ONE lock hold, so two
+    # simultaneous POST /scan cannot both start a worker.
     with _scan_lock:
+        if _scan_state.get("status") == "running" and _scan_state.get("scanning"):
+            return {"success": True, "scanning": True, "alreadyRunning": True, "jobId": _scan_state.get("jobId")}
         _scan_state.clear()
         _scan_state.update({
             "jobId": job_id,
@@ -1402,9 +1559,26 @@ def overview():
     fresh = data is not None and (time.time() - at) < _CACHE_TTL_S
     if not fresh:
         if data is None:
-            # Cold cache: do one bounded synchronous fetch so the first paint
-            # has real data (max ~7 s per call, all calls in parallel).
-            _refresh_worker()
+            # Cold cache: ONE request performs the bounded synchronous fetch so
+            # the first paint has real data; concurrent first-paint requests wait
+            # for that one instead of each launching their own eight calls.
+            with _lock:
+                owner = not _cache.get("syncing")
+                if owner:
+                    _cache["syncing"] = True
+            if owner:
+                try:
+                    _refresh_worker()
+                finally:
+                    with _lock:
+                        _cache["syncing"] = False
+            else:
+                deadline = time.time() + _HTTP_TIMEOUT_S + 1.0
+                while time.time() < deadline:
+                    with _lock:
+                        if _cache["data"] is not None:
+                            break
+                    time.sleep(0.05)
             with _lock:
                 data = _cache["data"]
         else:

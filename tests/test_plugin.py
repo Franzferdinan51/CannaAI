@@ -161,7 +161,19 @@ def main():
         # An unreadable path answers a dict instead of raising.
         missing = _pack.build_analysis_pack(Path(td) / "nope.jpg")
         assert missing["available"] is False and "reason" in missing, missing
-    print("analysis pack OK: overview + 12 native tiles under the embed budget, exposure warning, no-raise on bad input")
+    # A source smaller than the 4x3 grid must not produce zero-size crops.
+    with tempfile.TemporaryDirectory() as td:
+        small = Path(td) / "tiny.jpg"
+        _Image.new("RGB", (2, 2), (30, 120, 40)).save(small)
+        tiny_pack = _pack.build_analysis_pack(small)
+        assert tiny_pack["available"] is True, tiny_pack
+        assert all(t["width"] > 0 and t["height"] > 0 for t in tiny_pack["tiles"]), tiny_pack["tiles"]
+        assert tiny_pack["grid"]["cols"] <= 2 and tiny_pack["grid"]["rows"] <= 2, tiny_pack["grid"]
+        # A file that is not an image answers available: False instead of raising.
+        bad = Path(td) / "bad.jpg"
+        bad.write_bytes(b"not a jpeg")
+        assert _pack.build_analysis_pack(bad)["available"] is False
+    print("analysis pack OK: overview + 12 native tiles under the embed budget, exposure warning, no-raise on bad input, tiny source clamped")
 
     # Connection config: the Options panel can point the plugin at any CannaAI,
     # so a fresh install talks to its own server without editing files by hand.
@@ -193,6 +205,10 @@ def main():
             assert _api.get_config()["connection"]["cannaiUrl"]
         finally:
             _api._CONFIG_PATH, _api._probe_cannai = orig_cfg, orig_probe
+    assert _api._normalize_cannai_url("http://user:pw@grow.lan:3000")[1], "userinfo must be rejected"
+    assert _api._normalize_cannai_url("http://grow.lan:99999")[1], "out-of-range port must be rejected"
+    assert _api._normalize_cannai_url("http://[::1")[1], "malformed IPv6 must be rejected, not raise"
+    assert _api._normalize_cannai_url("grow.lan:3000\nrm -rf /")[1], "control characters must be rejected"
     print("connection config OK: normalise, save (keeps other keys), clear, refuse bad URL")
 
     # Defaults must be generic — no site-specific values in the repo copy.
