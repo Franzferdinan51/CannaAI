@@ -19,6 +19,7 @@ from fastapi import APIRouter, Body
 
 from .core import *  # noqa: F401,F403
 from . import core as _core
+from . import errors as _errors
 from . import routes_scan as _routes_scan
 from . import urls as _urls
 from . import core as _core
@@ -111,23 +112,27 @@ def set_config(payload: dict | None = Body(default=None)):
     """
     payload = payload if isinstance(payload, dict) else {}
     if "cannaiUrl" not in payload:
-        return {"success": False, "error": "nothing to update — send cannaiUrl"}
+        return _errors.plugin_error("BAD_URL", "nothing to update — send cannaiUrl")
     url, err = _urls._normalize_cannai_url(str(payload.get("cannaiUrl") or ""))
     if err:
-        return {"success": False, "error": err}
+        return _errors.plugin_error("BAD_URL", err)
     with _core._config_write_lock:
         try:
             raw_cfg = _core._CONFIG_PATH.read_text() if _core._CONFIG_PATH.exists() else ""
         except OSError as exc:  # noqa: BLE001 - reported to the panel
-            return {"success": False, "error": f"could not read local_config.json: {exc}"}
+            return _errors.plugin_error("CONFIG_FILE", f"could not read local_config.json: {exc}")
         if raw_cfg.strip():
             try:
                 cfg = json.loads(raw_cfg)
             except Exception:  # noqa: BLE001 - refuse rather than overwrite someone's settings
-                return {"success": False,
-                        "error": "local_config.json is not valid JSON — repair or remove it before changing the address (it was not overwritten)"}
+                return _errors.plugin_error(
+                    "CONFIG_FILE",
+                    "local_config.json is not valid JSON — repair or remove it before changing the address "
+                    "(it was not overwritten)")
             if not isinstance(cfg, dict):
-                return {"success": False, "error": "local_config.json is not a JSON object — repair or remove it (it was not overwritten)"}
+                return _errors.plugin_error(
+                    "CONFIG_FILE",
+                    "local_config.json is not a JSON object — repair or remove it (it was not overwritten)")
         else:
             cfg = {}
         for key in _urls._CANNAI_URL_KEYS:

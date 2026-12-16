@@ -7,6 +7,7 @@ importing module once. Every cross-module call site is therefore written
 
 from __future__ import annotations
 
+import pathlib
 import sys
 
 
@@ -63,7 +64,8 @@ def test_parts_package_carries_a_file_under_dashboard_so_remount_swaps_it(api):
     pkg = sys.modules[api.__name__ + "__parts"]
     assert pkg.__file__.endswith("cannaai_api/__init__.py"), pkg.__file__
     leaves = [n for n in sys.modules if n.startswith(api.__name__ + "__parts.")]
-    assert len(leaves) == 7, leaves
+    on_disk = {f.stem for f in (pathlib.Path(pkg.__path__[0])).glob("*.py") if f.name != "__init__.py"}
+    assert {n.rsplit(".", 1)[-1] for n in leaves} == on_disk, leaves
 
 
 def test_lazy_loaders_register_their_module(api):

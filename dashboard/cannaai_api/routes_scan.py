@@ -17,7 +17,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, Body
 
-from . import core as _core  # noqa: F401
+from . import core as _core
+from . import errors as _errors  # noqa: F401
 from .core import *  # noqa: F401,F403
 from .snapshot import *  # noqa: F401,F403
 from .routes_actions import *  # noqa: F401,F403
@@ -352,6 +353,8 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                 "finishedAt": datetime.now(timezone.utc).isoformat(),
                 "durationSeconds": round(time.time() - started, 1),
                 "error": (str(exc).replace("HTTP ", "") or "scan failed")[:500],
+                "errorCode": _errors.classify_text(str(exc)),
+                "errorHint": _errors.hint_for(_errors.classify_text(str(exc))),
             })
             _persist_scan_state(_scan_state)
 
@@ -406,6 +409,8 @@ def _run_scan_job(job_id: str, args: dict) -> None:
                 "finishedAt": datetime.now(timezone.utc).isoformat(),
                 "durationSeconds": round(time.time() - started, 1),
                 "error": (str(exc).replace("HTTP ", "") or "scan failed")[:500],
+                "errorCode": _errors.classify_text(str(exc)),
+                "errorHint": _errors.hint_for(_errors.classify_text(str(exc))),
             })
             _persist_scan_state(_scan_state)
 
@@ -417,7 +422,7 @@ def start_scan(payload: dict | None = Body(default=None)):
     payload = payload if isinstance(payload, dict) else {}
     camera = str(payload.get("camera") or "main").strip().lower()
     if camera not in ("main", "sub"):
-        return {"success": False, "error": "camera must be 'main' or 'sub'"}
+        return _errors.plugin_error("SCAN_NO_CAMERA", "camera must be 'main' or 'sub'")
     args: dict = {"camera": camera}
     for key, max_len in (("plantName", 80), ("plantId", 80), ("leafSymptoms", 500),
                          ("additionalNotes", 1000), ("model", 120), ("strain", 80), ("growthStage", 80)):

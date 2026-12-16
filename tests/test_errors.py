@@ -1,0 +1,136 @@
+"""Item 5: every failure has a code, a hint and a retryable flag."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+
+def test_plugin_error_shape(api):
+    out = api.errors.plugin_error("CANNAAI_UNREACHABLE", "CannaAI did not answer at http://x:3000")
+    assert out["success"] is False
+    assert out["error"].startswith("CannaAI did not answer")
+    assert out["code"] == "CANNAAI_UNREACHABLE"
+    assert out["retryable"] is True and out["hint"], out
+    # An unknown code degrades to UNKNOWN instead of inventing one.
+    unknown = api.errors.plugin_error("NOT_A_CODE", "boom")
+    assert unknown["code"] == "UNKNOWN" and unknown["hint"]
+    # Callers can override hint/retryable.
+    custom = api.errors.plugin_error("TIMEOUT", "slow", hint="wait", retryable=False)
+    assert custom["hint"] == "wait" and custom["retryable"] is False
+
+
+def test_every_code_has_a_hint_and_a_retry_flag(api):
+    for code, (retryable, hint) in api.errors.CODES.items():
+        assert isinstance(retryable, bool), code
+        assert hint and len(hint) > 20, code
+
+
+def test_code_for_status_and_text(api):
+    e = api.errors
+    assert e.code_for_status(0) == "CANNAAI_UNREACHABLE"
+    assert e.code_for_status(401) == "CANNAAI_AUTH"
+    assert e.code_for_status(403) == "CANNAAI_AUTH"
+    assert e.code_for_status(302) == "CANNAAI_REDIRECT"
+    assert e.code_for_status(500) == "CANNAAI_HTTP_ERROR"
+    assert e.code_for_status(404, not_found_build=True) == "CANNAAI_OLD_BUILD"
+    assert e.classify_text("plants: TimeoutError: timed out") == "TIMEOUT"
+    assert e.classify_text("health: CannaAI unreachable at http://x") == "CANNAAI_UNREACHABLE"
+    assert e.classify_text("HTTP 403 forbidden") == "CANNAAI_AUTH"
+    assert e.classify_text("something odd") == "UNKNOWN"
+    assert e.classify_exception(TimeoutError("x")) == "TIMEOUT"
+    assert e.classify_exception(OSError("refused")) == "CANNAAI_UNREACHABLE"
+
+
+def test_probe_carries_a_code_in_every_branch(api, monkeypatch):
+    # Success branch
+    class Resp:
+        status = 200
+
+        def read(self):
+            return b'{"service": "cannaai"}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class Opener:
+        def open(self, req, timeout=0):
+            return Resp()
+
+    monkeypatch.setattr(api.urls.urllib.request, "build_opener", lambda *h: Opener())
+    res = api.urls._probe_cannai("http://127.0.0.1:3000")
+    assert res["verified"] is True and res["code"] is None, res
+
+    # Unreachable branch
+    class BoomOpener:
+        def open(self, req, timeout=0):
+            raise OSError("Connection refused")
+
+    monkeypatch.setattr(api.urls.urllib.request, "build_opener", lambda *h: BoomOpener())
+    res = api.urls._probe_cannai("http://127.0.0.1:3000")
+    assert res["reachable"] is False and res["code"] == "CANNAAI_UNREACHABLE", res
+
+
+def test_set_config_bad_url_returns_a_code_and_hint(api, monkeypatch):
+    monkeypatch.setattr(api.core, "_config", lambda: {})
+    out = api.routes_config.set_config({"cannaiUrl": "ftp://nope"})
+    assert out["success"] is False and out["code"] == "BAD_URL", out
+    assert "address" in out["hint"].lower() and out["retryable"] is False
+    out = api.routes_config.set_config({})
+    assert out["code"] == "BAD_URL", out
+
+
+def test_set_config_unreadable_config_file_gets_its_own_code(api, tmp_path, monkeypatch):
+    bad = tmp_path / "local_config.json"
+    bad.write_text("{not json")
+    monkeypatch.setattr(api.core, "_CONFIG_PATH", bad)
+    out = api.routes_config.set_config({"cannaiUrl": "10.0.0.5:3000"})
+    assert out["success"] is False and out["code"] == "CONFIG_FILE", out
+    assert "not valid JSON" in out["error"] and out["retryable"] is False
+    assert bad.read_text() == "{not json", "the file must not be overwritten"
+
+
+def test_scan_refuses_a_bad_camera_with_a_code(api):
+    out = api.routes_scan.start_scan({"camera": "sideways"})
+    assert out["success"] is False and out["code"] == "SCAN_NO_CAMERA", out
+    assert out["hint"]
+
+
+def test_snapshot_reports_error_codes_with_its_error_strings(api, monkeypatch):
+    def fake_get(path, timeout=0):
+        if path == "/api/health":
+            raise OSError("Connection refused")
+        return {"success": True, "data": {"plants": []}}
+
+    monkeypatch.setattr(api.core, "_get_json", fake_get)
+    data = api.snapshot._fetch_snapshot()
+    assert data["errors"], data
+    assert data["errorCodes"] and all(c in api.errors.CODES for c in data["errorCodes"]), data["errorCodes"]
+    assert "CANNAAI_UNREACHABLE" in data["errorCodes"], data["errorCodes"]
+
+
+def test_scan_state_error_carries_code_and_hint(api, monkeypatch, tmp_path):
+    """A failed scan records what to do about it, not just the string."""
+    monkeypatch.setattr(api.routes_scan, "_persist_scan_state", lambda state: None)
+    monkeypatch.setattr(api.routes_scan, "_SCAN_STATE_PATH", tmp_path / "latest-scan-job.json")
+
+    class ToolsStub:
+        @staticmethod
+        def cannaai_scan(args):
+            return json.dumps({"success": False, "error": "Spectron camera did not answer (timeout)"})
+
+    monkeypatch.setattr(api.routes_scan, "_load_scan_tools", lambda: ToolsStub)
+    api.routes_scan._scan_state.clear()
+    api.routes_scan._run_scan_job("job-err", {"camera": "main"})
+    state = dict(api.routes_scan._scan_state)
+    assert state["status"] == "error", state
+    assert state["errorCode"] == "TIMEOUT", state
+    assert "timed out" in state["errorHint"].lower() or "timed out" in state["error"].lower(), state
+
+    # And the code reaches the pane through /scan/status.
+    public = api.routes_scan._scan_public(state)
+    assert public["errorCode"] == "TIMEOUT" and public["errorHint"], public

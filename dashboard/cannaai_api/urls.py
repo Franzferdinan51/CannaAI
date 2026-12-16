@@ -17,7 +17,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, Body  # noqa: F401
 
-from . import core as _core  # noqa: F401
+from . import core as _core
+from . import errors as _errors  # noqa: F401
 from .core import *  # noqa: F401,F403 - move-only refactor keeps original call sites
 from . import core as _core
 
@@ -131,16 +132,17 @@ def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
             except Exception:  # noqa: BLE001 - a non-JSON 200 still means reachable
                 payload = None
             return {"reachable": True, "verified": True, "status": resp.status, "url": probe_url,
-                    "authRequired": False,
+                    "authRequired": False, "code": None,
                     "service": (payload or {}).get("service") if isinstance(payload, dict) else None}
     except urllib.error.HTTPError as exc:
         code = exc.code
         if 300 <= code < 400:
             return {"reachable": True, "verified": False, "status": code, "url": probe_url, "authRequired": False,
+                    "code": "CANNAAI_REDIRECT",
                     "error": "That address redirects (HTTP %d) — enter the final URL instead." % code}
         if code in (401, 403):
             return {"reachable": True, "verified": True, "status": code, "url": probe_url,
-                    "authRequired": True,
+                    "authRequired": True, "code": "CANNAAI_AUTH",
                     "error": "CannaAI answered but rejected the credentials (HTTP %d) — %s" % (code, _token_hint(base_url))}
         if code == 404:
             # An older CannaAI has no /api/health; any known route answering proves it.
@@ -149,22 +151,28 @@ def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
             try:
                 with opener.open(fb, timeout=timeout) as resp2:
                     return {"reachable": True, "verified": True, "status": resp2.status, "url": fallback_url,
-                            "authRequired": False, "note": "CannaAI build without /api/health; /api/plants answered"}
+                            "authRequired": False, "code": None,
+                            "buildCode": "CANNAAI_OLD_BUILD",
+                            "note": "CannaAI build without /api/health; /api/plants answered"}
             except urllib.error.HTTPError as exc2:
                 if exc2.code in (401, 403):
                     return {"reachable": True, "verified": True, "status": exc2.code, "url": fallback_url,
-                            "authRequired": True,
+                            "authRequired": True, "code": "CANNAAI_AUTH",
                             "error": "CannaAI answered but rejected the credentials (HTTP %d) — %s" % (exc2.code, _token_hint(base_url))}
                 return {"reachable": True, "verified": False, "status": code, "url": probe_url, "authRequired": False,
+                        "code": "CANNAAI_NOT_CANNAAI",
                         "error": "Something answered at this address, but it does not look like CannaAI (%s → HTTP %d / %d)." % (probe_url, code, exc2.code)}
             except Exception:  # noqa: BLE001
                 return {"reachable": True, "verified": False, "status": code, "url": probe_url, "authRequired": False,
+                        "code": "CANNAAI_NOT_CANNAAI",
                         "error": "Something answered at this address, but it does not look like CannaAI (HTTP 404 on %s)." % probe_url}
         return {"reachable": code < 500, "verified": False, "status": code, "url": probe_url,
-                "authRequired": False, "error": f"HTTP {code} from {probe_url}"}
+                "authRequired": False, "code": _errors.code_for_status(code),
+                "error": f"HTTP {code} from {probe_url}"}
     except Exception as exc:  # noqa: BLE001 - surfaced in the payload
         reason = getattr(exc, "reason", None) or str(exc)
         return {"reachable": False, "verified": False, "status": None, "url": probe_url, "authRequired": False,
+                "code": _errors.classify_exception(exc),
                 "error": str(reason)[:160]}
 
 __all__ = [

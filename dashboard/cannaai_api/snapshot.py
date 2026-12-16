@@ -19,6 +19,7 @@ from .core import *  # noqa: F401,F403
 from .compact import *  # noqa: F401,F403
 from . import compact as _compact
 from . import core as _core
+from . import errors as _errors
 
 def _fetch_snapshot() -> dict:
     calls = {
@@ -63,6 +64,7 @@ def _fetch_snapshot() -> dict:
         "healthEndpoint": health_ok,
         "stale": False,
         "errors": errors,
+        "errorCodes": sorted({_errors.classify_text(e) for e in errors}) if errors else [],
         "health": {
             "status": health.get("status"),
             "environment": health.get("environment"),
@@ -128,6 +130,7 @@ def _refresh_worker() -> None:
             "stale": True,
             "staleReason": str(exc)[:160],
             "errors": [f"snapshot: {str(exc)[:160]}"],
+            "errorCodes": [_errors.classify_exception(exc)],
             "fetchedAt": previous.get("fetchedAt") or datetime.now(timezone.utc).isoformat(),
         }
         _core._log.warning("refresh failed url=%s error=%s", _core._cannai_url(), str(exc)[:300])

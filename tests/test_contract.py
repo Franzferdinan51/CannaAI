@@ -59,7 +59,8 @@ def test_dashboard_api_splits_into_loadable_parts_under_host_prefix():
     assert parts, "no part modules were loaded"
     leaf = {n.rsplit(".", 1)[-1] for n in parts}
     leaf.discard("hermes_dashboard_plugin_cannaai_system__parts")  # the synthetic package itself
-    assert leaf == {"core", "compact", "urls", "snapshot", "routes_config", "routes_actions", "routes_scan"}, parts
+    on_disk = {f.stem for f in (ROOT / "dashboard" / "cannaai_api").glob("*.py") if f.name != "__init__.py"}
+    assert leaf == on_disk, (leaf, on_disk)
     paths = sorted(getattr(route, "path", "") for route in module.router.routes)
     for expected in ("/ping", "/diagnostics", "/config", "/overview", "/scan", "/scan/status",
                      "/alerts/clear", "/tasks", "/journal", "/ai/models"):

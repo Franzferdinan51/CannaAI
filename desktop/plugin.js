@@ -1025,7 +1025,8 @@ function ConnectionEditor({ ctx }) {
           setNotice({ kind: 'bad', text: 'Saved ' + conn.cannaiUrl + ', but it did not answer' + (probe && probe.error ? ': ' + probe.error : '') + ' — check the address and that CannaAI is running there.' });
         }
       } else {
-        setNotice({ kind: 'bad', text: (res && res.error) || 'Could not save the address' });
+        setNotice({ kind: 'bad', text: ((res && res.error) || 'Could not save the address')
+          + (res && res.hint ? ' — ' + res.hint : '') });
       }
     } catch (err) {
       setNotice({ kind: 'bad', text: err && err.message ? err.message : 'Could not save the address' });
@@ -1167,7 +1168,7 @@ function DiagnosticsPanel({ ctx }) {
         }),
       ] }),
     ] }),
-    err ? jsx('p', { className: 'text-[11px]', style: { color: 'var(--ui-danger, #f87171)' }, children: err }) : null,
+    err ? jsx('p', { className: 'text-[11px]', style: { color: 'var(--ui-danger, #f87171)' }, children: err + (scanHint ? ' — ' + scanHint : '') }) : null,
     rows.length ? jsx('dl', { className: 'grid grid-cols-[90px_1fr] gap-x-2 gap-y-1 text-[11px]', children: rows.flatMap(([k, v]) => [
       jsx('dt', { key: k + '-k', className: 'text-(--ui-text-tertiary)', children: k }),
       jsx('dd', { key: k + '-v', className: 'break-words text-(--ui-text-secondary)', children: v }),
@@ -1524,6 +1525,8 @@ function ScanPanel({ data, prefs, update, scanState, onStart }) {
   const unstructured = !!(Array.isArray(summary.issues) && summary.issues.some((i) => String(i).toLowerCase().includes('unstructured')));
   const handoff = scanState && scanState.handoff;
   const err = (scanState && scanState.error) || (scan && scan.status === 'error' ? scan.error : null);
+  // The backend now sends what to do about a failed scan (code + hint); show it.
+  const scanHint = (scan && scan.status === 'error' && scan.errorHint) || null;
 
   return jsxs('section', {
     className: 'rounded-xl border p-3.5 space-y-3',
@@ -2539,7 +2542,9 @@ function Page({ ctx, mounted }) {
       ? jsxs('div', { className: 'rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-card) p-4 space-y-2', children: [
           jsx('p', { className: 'font-medium', children: 'Could not reach the CannaAI sidebar service' }),
           jsx('p', { className: 'text-xs text-(--ui-text-secondary) break-words', children: state.error }),
-          jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: 'The gateway loads the Python half of cannaai-system on first use. If this persists after the plugin was just added, restart Hermes Desktop so the new dashboard route is mounted.' }),
+          jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: /404|not found/i.test(String(state.error || ''))
+            ? 'Hermes has not mounted this plugin\'s dashboard routes yet — restart Hermes Desktop so the new backend route is loaded.'
+            : 'The plugin backend did not answer. If CannaAI itself is down or slow this clears on Retry; if it says 404 the dashboard route is not mounted yet and Hermes Desktop needs a restart.' }),
           jsx(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => void load(false), children: 'Retry' }),
         ] })
       : null,
