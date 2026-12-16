@@ -56,3 +56,35 @@ def _isolate_plugin_state(api, tmp_path_factory, monkeypatch):
     monkeypatch.setattr(api.core, "_DISK_CACHE_PATH", state / "last-snapshot.json")
     monkeypatch.setattr(api.routes_scan, "_SCAN_STATE_PATH", state / "latest-scan-job.json")
     yield
+
+# --------------------------------------------------------------------------- routes
+# FastAPI changed how `APIRouter.include_router` stores what it included: up to
+# 0.133 the included routes are flattened into `router.routes`, from ~0.168 each
+# inclusion is one lazy `_IncludedRouter` with no `.path`/`.methods`. The plugin
+# must work with both (the Hermes host pins its own FastAPI), so tests read
+# routes through this adapter instead of assuming one layout.
+
+
+def route_info(router):
+    """Flattened [{path, methods, websocket, deps}] for a router, any FastAPI."""
+    routes = list(router.routes)
+    try:
+        from fastapi.routing import iter_route_contexts  # FastAPI >= 0.168
+    except ImportError:
+        contexts = routes
+    else:
+        contexts = list(iter_route_contexts(routes))
+    out = []
+    for item in contexts:
+        route = getattr(item, "route", item)
+        path = getattr(item, "path", None) or getattr(route, "path", None) or ""
+        methods = set(getattr(route, "methods", None) or set())
+        is_ws = ("websocket" in type(route).__name__.lower()) or bool(getattr(route, "websocket", None))
+        deps = getattr(getattr(route, "dependant", None), "dependencies", None) or []
+        out.append({
+            "path": path,
+            "methods": methods,
+            "websocket": is_ws,
+            "deps": [getattr(getattr(d, "call", None), "__name__", "") for d in deps],
+        })
+    return out

@@ -5,11 +5,15 @@ from __future__ import annotations
 import sys
 import types
 
+from conftest import route_info
+
 
 def test_router_exposes_an_events_websocket(api):
-    paths = [(getattr(r, "path", None), "websocket" in type(r).__name__.lower() or bool(getattr(r, "websocket", False)))
-             for r in api.router.routes]
-    assert ("/events", True) in paths, paths
+    routes = route_info(api.router)
+    assert any(r["path"] == "/events" and r["websocket"] for r in routes), routes
+    # ...and the promoted REST routes are still there beside it.
+    paths = {r["path"] for r in routes}
+    assert {"/ping", "/overview", "/scan", "/config"} <= paths, paths
 
 
 def test_ws_upgrade_uses_the_host_auth_gates(api, monkeypatch):

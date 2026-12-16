@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from conftest import route_info
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -61,7 +63,7 @@ def test_dashboard_api_splits_into_loadable_parts_under_host_prefix():
     leaf.discard("hermes_dashboard_plugin_cannaai_system__parts")  # the synthetic package itself
     on_disk = {f.stem for f in (ROOT / "dashboard" / "cannaai_api").glob("*.py") if f.name != "__init__.py"}
     assert leaf == on_disk, (leaf, on_disk)
-    paths = sorted(getattr(route, "path", "") for route in module.router.routes)
+    paths = sorted(route["path"] for route in route_info(module.router))
     for expected in ("/ping", "/diagnostics", "/config", "/overview", "/scan", "/scan/status",
                      "/alerts/clear", "/tasks", "/journal", "/ai/models"):
         assert expected in paths, (expected, paths)

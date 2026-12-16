@@ -7,6 +7,8 @@ import stat
 
 import pytest
 
+from conftest import route_info
+
 
 # ------------------------------------------------------------ token sourcing
 
@@ -106,12 +108,10 @@ def test_write_guard_refuses_a_public_client_with_the_error_shape(api, monkeypat
 
 def test_every_write_route_carries_the_guard(api):
     guarded, writes = [], []
-    for route in api.router.routes:
-        methods = set(getattr(route, "methods", set()) or set())
-        if methods & {"POST", "PUT", "PATCH", "DELETE"}:
-            writes.append(route.path)
-            deps = getattr(getattr(route, "dependant", None), "dependencies", []) or []
-            if any(getattr(d.call, "__name__", "") == "check_write" for d in deps):
-                guarded.append(route.path)
+    for route in route_info(api.router):
+        if route["methods"] & {"POST", "PUT", "PATCH", "DELETE"}:
+            writes.append(route["path"])
+            if "check_write" in route["deps"]:
+                guarded.append(route["path"])
     assert writes, "no write routes found"
     assert sorted(guarded) == sorted(writes), (sorted(writes), sorted(guarded))
