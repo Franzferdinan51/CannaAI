@@ -4,7 +4,7 @@
 // /api/plugins/cannaai-system/. Plain disk-plugin ESM; React and the UI kit
 // are supplied by Desktop.
 import { host, Button, StatusDot, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA } from '@hermes/plugin-sdk';
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { jsx, jsxs } from 'react/jsx-runtime';
 
 const ID = 'cannaai-system';
@@ -390,7 +390,8 @@ function StatusChip({ ctx, mounted }) {
   const climate = today.climate || {};
   const temp = typeof climate.temperature === 'number' ? climate.temperature : primary.temperature;
   const humidity = typeof climate.humidity === 'number' ? climate.humidity : primary.humidity;
-  const prefs = loadPrefs();
+  // Read once per snapshot instead of on every host re-render.
+  const prefs = useMemo(() => loadPrefs(), [data]);
   const muted = prefs.mutedAlertTypes || [];
   const alerts = Array.isArray(data.alerts) ? data.alerts : [];
   const open = alerts.filter((a) => !a.acknowledged);

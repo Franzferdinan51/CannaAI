@@ -135,6 +135,50 @@ def _scan_public(state: dict) -> dict:
     return out
 
 
+_REPORT_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _write_scan_report(job_id: str, report: dict) -> Path | None:
+    """Persist the scan context JSON — bounded, and switchable off.
+
+    A scan report carries every tile path/size/quality plus the compacts, which
+    grows with the tent; the cache dir should not fill with unbounded history.
+    Set CANNAAI_SCAN_REPORT=0 (or scan_report: false in local_config.json) to
+    skip writing it — the pane prompt simply omits the path.
+    """
+    opt_out = (os.environ.get("CANNAAI_SCAN_REPORT") or "").strip().lower() in ("0", "false", "no", "off")
+    try:
+        opt_out = opt_out or _core._config().get("scan_report") is False
+    except Exception:  # noqa: BLE001
+        pass
+    if opt_out:
+        return None
+    report_dir = Path.home() / ".hermes" / "cache" / "cannaai-scans"
+    try:
+        report_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(report_dir, 0o700)
+        report_path = report_dir / f"hermes-scan-{job_id}.json"
+        payload = report
+        size = len(json.dumps(report, default=str, indent=2).encode("utf-8"))
+        if size > _REPORT_MAX_BYTES:
+            # Keep the diagnosis-relevant head; drop the bulky arrays of paths.
+            trimmed = dict(report)
+            pack = dict(trimmed.get("analysisPack") or {})
+            tiles = pack.get("tiles") or []
+            pack["tiles"] = tiles[:4]
+            pack["tilesTruncated"] = max(0, len(tiles) - 4)
+            trimmed["analysisPack"] = pack
+            trimmed["truncated"] = f"report was {size} bytes; tiles trimmed to fit {_REPORT_MAX_BYTES}"
+            payload = trimmed
+            _log.warning("scan report trimmed job=%s bytes=%d", job_id, size)
+        _pcore = _core
+        _pcore._write_private_json(report_path, payload)
+        return report_path
+    except Exception as exc:  # noqa: BLE001 - a report write must never fail the scan
+        _log.warning("scan report write failed job=%s error=%s", job_id, str(exc)[:200])
+        return None
+
+
 def _run_hermes_scan_job(job_id: str, args: dict) -> None:
     """Hermes analysis mode: capture fresh Spectron still(s) only; the active
     Hermes agent analyzes them itself (whatever model the session is on)."""
@@ -184,6 +228,17 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                 co_plants = names
                 plant_name = " + ".join(names)
         temperature, humidity = tools._latest_environment()
+        # Surface WHY a lookup came back empty instead of quietly scanning "the tent".
+        lookup_warnings: list[str] = []
+        if getattr(tools, "_plants_lookup_error", ""):
+            lookup_warnings.append("plants: " + str(tools._plants_lookup_error)[:200])
+        if getattr(tools, "_environment_lookup_error", ""):
+            lookup_warnings.append("environment: " + str(tools._environment_lookup_error)[:200])
+        if lookup_warnings and not isinstance(plant, dict) and (args.get("plantId") or args.get("plantName")):
+            # The grower named a plant and we could not match it: say so, do not
+            # silently attach this scan to "the tent".
+            raise RuntimeError("could not match the requested plant ("
+                               + "; ".join(lookup_warnings) + ")")
         analysis_pack = _analysis_pack_for(chosen, sub_path)
         # Attach the fresh still to the plant as its primary photo — without
         # this the pane's "Latest photo" card (CannaAI /api/grow/today picks a
@@ -218,15 +273,9 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                              "grower assessment. analysisPack holds vision-ready derivatives: overview (1568 px, under "
                              "the embed budget) plus native-resolution grid tiles — use the tile(s) covering an apex "
                              "node for node-level detail (pistils vs. pollen sacs)."),
+            "warnings": lookup_warnings,
         }
-        report_dir = Path.home() / ".hermes" / "cache" / "cannaai-scans"
-        report_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(report_dir, 0o700)
-        except OSError:
-            pass
-        report_path = report_dir / f"hermes-scan-{job_id}.json"
-        _write_private_json(report_path, report)
+        report_path = _write_scan_report(job_id, report)
         result = {
             "success": True,
             "agentAnalyze": True,
@@ -246,7 +295,8 @@ def _run_hermes_scan_job(job_id: str, args: dict) -> None:
                 "issues": [],
             },
             "report": report,
-            "fullReportPath": str(report_path),
+            "fullReportPath": str(report_path) if report_path else None,
+            "warnings": lookup_warnings,
         }
         with _scan_lock:
             if _scan_state.get("jobId") not in (None, job_id):

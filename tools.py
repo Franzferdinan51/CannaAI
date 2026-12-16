@@ -479,16 +479,35 @@ def _extract_snapshot_path(structured: dict | None, text: str, camera: str) -> s
     return None
 
 
+# Why the last _find_plant / _latest_environment came back empty — cleared on a
+# good lookup, read by the scan job so "no plant found" can say what happened
+# instead of silently scanning "the tent".
+_plants_lookup_error: str = ""
+_environment_lookup_error: str = ""
+
+
 def _find_plant(args: dict) -> tuple[dict | None, list[dict]]:
+    global _plants_lookup_error
+    _plants_lookup_error = ""
     status, data = _http("GET", "/api/plants", timeout=30)
     plants: list[dict] = []
-    if status and status < 400 and isinstance(data, dict):
+    if not status:
+        _plants_lookup_error = f"could not reach CannaAI at {_cannai_url()}: {str(data)[:160]}"
+    elif status >= 400:
+        _plants_lookup_error = f"GET /api/plants returned HTTP {status}: {str(data)[:160]}"
+    elif not isinstance(data, dict):
+        _plants_lookup_error = f"GET /api/plants returned an unexpected body ({type(data).__name__})"
+    else:
         payload = data.get("data") if isinstance(data.get("data"), dict) else data
         raw = payload.get("plants") if isinstance(payload, dict) else None
         if not isinstance(raw, list) and isinstance(data.get("data"), list):
             raw = data.get("data")
         if isinstance(raw, list):
             plants = [p for p in raw if isinstance(p, dict)]
+        if not plants:
+            _plants_lookup_error = ("GET /api/plants answered but returned no plant list "
+                                    "(older CannaAI build or a changed response shape)" if not isinstance(raw, list)
+                                    else "CannaAI reports no plants")
     active = [p for p in plants if p.get("isActive", p.get("active", True)) is not False]
     wanted_id = str(args.get("plantId") or "").strip()
     wanted_name = str(args.get("plantName") or "").strip().lower()
@@ -505,8 +524,17 @@ def _find_plant(args: dict) -> tuple[dict | None, list[dict]]:
 
 
 def _latest_environment() -> tuple[float | None, float | None]:
+    global _environment_lookup_error
+    _environment_lookup_error = ""
     status, data = _http("GET", "/api/sensors/data/latest", timeout=30)
-    if not status or status >= 400 or not isinstance(data, dict):
+    if not status:
+        _environment_lookup_error = f"sensor endpoint unreachable at {_cannai_url()}"
+        return None, None
+    if status >= 400:
+        _environment_lookup_error = f"GET /api/sensors/data/latest returned HTTP {status}"
+        return None, None
+    if not isinstance(data, dict):
+        _environment_lookup_error = "GET /api/sensors/data/latest returned an unexpected body"
         return None, None
     payload = data.get("data") if isinstance(data.get("data"), dict) else {}
     for sensor in payload.values():
