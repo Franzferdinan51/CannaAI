@@ -71,9 +71,23 @@ def _cannai_url() -> str:
     return _DEFAULT_URL
 
 
-def _auth_headers() -> dict:
+def _auth_headers(url: str = "") -> dict:
+    """API token headers — only over https or to loopback.
+
+    Same rule as the dashboard half: a LAN/Tailscale CannaAI reached over plain
+    http:// must not be handed the bearer in clear text.
+    """
     token = (os.environ.get("CANNAAI_API_TOKEN") or "").strip()
-    return {"Authorization": f"Bearer {token}", "X-CannaAI-API-Token": token} if token else {}
+    if not token:
+        return {}
+    try:
+        parts = urllib.parse.urlsplit(url or _cannai_url())
+        host = (parts.hostname or "").lower()
+    except Exception:
+        return {}
+    if parts.scheme == "https" or host in ("localhost", "127.0.0.1", "::1"):
+        return {"Authorization": f"Bearer {token}", "X-CannaAI-API-Token": token}
+    return {}
 
 
 def _aci_home() -> Path | None:
@@ -164,7 +178,7 @@ def _http(method: str, path: str, body: dict | None = None, timeout: int = 60):
     """One HTTP call to the CannaAI backend. Returns (status, parsed-or-text)."""
     url = _cannai_url() + path
     data = None
-    headers = {"Accept": "application/json", **_auth_headers()}
+    headers = {"Accept": "application/json", **_auth_headers(url)}
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
@@ -534,7 +548,7 @@ def _upload_plant_image(plant_id: str, image_path: Path, description: str) -> di
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "Accept": "application/json",
-        **_auth_headers(),
+        **_auth_headers(url),
     })
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
