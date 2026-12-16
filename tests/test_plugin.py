@@ -7,6 +7,7 @@ site-specific.
 """
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -232,7 +233,15 @@ def main():
     print("connection config OK: normalise, save (keeps other keys), clear, refuse bad URL")
 
     # Defaults must be generic — no site-specific values in the repo copy.
-    assert tools._cannai_url() == "http://localhost:3000" or True  # env may override locally
+    _saved = {k: os.environ.pop(k) for k in ("CANNAAI_URL", "CANNAI_URL") if k in os.environ}
+    try:
+        _tmp_cfg = _api.core._CONFIG_PATH
+        _api.core._CONFIG_PATH = _tmp_cfg.parent / "__no_such_config__.json"
+        assert tools._cannai_url() == "http://127.0.0.1:3000", tools._cannai_url()
+        assert _api.core._cannai_url() == "http://127.0.0.1:3000", _api.core._cannai_url()
+    finally:
+        _api.core._CONFIG_PATH = _tmp_cfg
+        os.environ.update(_saved)
     print("ALL PASS")
 
 

@@ -12,36 +12,42 @@ import pytest
 # ------------------------------------------------------------ url precedence
 
 
-def test_tools_url_precedence_matches_dashboard(tools_mod, monkeypatch):
+def test_tools_and_dashboard_agree_on_the_effective_url(tools_mod, api, monkeypatch):
+    """Both halves resolve env > config > default to the same value, in the same order."""
     monkeypatch.delenv("CANNAAI_URL", raising=False)
     monkeypatch.delenv("CANNAI_URL", raising=False)
-    monkeypatch.setattr(tools_mod, "_local_config", lambda: {})
-    assert tools_mod._cannai_url() == "http://127.0.0.1:3000"
-
-    monkeypatch.setattr(tools_mod, "_local_config", lambda: {"cannai_url": "http://10.0.0.5:3000/"})
-    assert tools_mod._cannai_url() == "http://10.0.0.5:3000"
-
-    # The alternate spellings the dashboard half also accepts.
-    monkeypatch.setattr(tools_mod, "_local_config", lambda: {"url": "http://10.0.0.8:3000"})
-    assert tools_mod._cannai_url() == "http://10.0.0.8:3000"
-
-    monkeypatch.setenv("CANNAI_URL", "http://10.0.0.9:3000")
-    assert tools_mod._cannai_url() == "http://10.0.0.9:3000"
-    monkeypatch.setenv("CANNAAI_URL", "http://10.0.0.10:3000")
-    assert tools_mod._cannai_url() == "http://10.0.0.10:3000"
+    cases = [
+        ({}, {}, "http://127.0.0.1:3000"),
+        ({"cannai_url": "http://10.0.0.5:3000/"}, {}, "http://10.0.0.5:3000"),
+        ({"url": "http://10.0.0.8:3000"}, {}, "http://10.0.0.8:3000"),
+        ({"cannai_url": "http://10.0.0.5:3000"}, {"CANNAI_URL": "http://10.0.0.9:3000"}, "http://10.0.0.9:3000"),
+        ({"url": "http://10.0.0.8:3000"},
+         {"CANNAAI_URL": "http://10.0.0.10:3000", "CANNAI_URL": "http://10.0.0.9:3000"}, "http://10.0.0.10:3000"),
+    ]
+    for cfg, env, expected in cases:
+        monkeypatch.setattr(tools_mod, "_local_config", lambda cfg=cfg: dict(cfg))
+        monkeypatch.setattr(api.core, "_config", lambda cfg=cfg: dict(cfg))
+        for key in ("CANNAAI_URL", "CANNAI_URL"):
+            monkeypatch.delenv(key, raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        assert tools_mod._cannai_url() == expected, (cfg, env)
+        assert api.core._cannai_url() == expected, (cfg, env)
 
 
 # ------------------------------------------------------------ token rule
 
 
-def test_tools_token_only_over_https_or_loopback(tools_mod, monkeypatch):
+def test_tools_token_only_over_https_or_loopback(tools_mod, api, monkeypatch):
     monkeypatch.setenv("CANNAAI_API_TOKEN", "tok-abc")
-    assert tools_mod._auth_headers("http://100.88.161.36:3000/api/x") == {}
+    assert tools_mod._auth_headers("http://198.51.100.10:3000/api/x") == {}
     for url in ("https://canna.example.com/api/x", "http://127.0.0.1:3000/api/x",
                 "http://localhost:3000/api/x", "http://[::1]:3000/api/x"):
         headers = tools_mod._auth_headers(url)
         assert headers.get("Authorization") == "Bearer tok-abc", url
         assert headers.get("X-CannaAI-API-Token") == "tok-abc", url
+        assert api.urls._auth_headers(url) == headers, url  # both halves agree
+    assert api.urls._auth_headers("http://198.51.100.10:3000/api/x") == {}
     monkeypatch.delenv("CANNAAI_API_TOKEN")
     assert tools_mod._auth_headers("https://canna.example.com") == {}
 
@@ -126,11 +132,26 @@ def test_spectron_photos_validates_and_clamps_days(tools_mod, monkeypatch):
     assert calls[-1] == ["--days", "1"], calls
 
 
-def test_aci_set_port_validates_level(tools_mod):
-    out = json.loads(tools_mod.aci_set_port({"port": 1, "level": "loud", "confirm": "SET"}))
-    assert "error" in out, out
-    out = json.loads(tools_mod.aci_set_port({"port": 1, "level": 11, "confirm": "SET"}))
-    assert "error" in out, out
+def test_aci_set_port_validates_level(tools_mod, monkeypatch):
+    """Order is confirm -> controller/port -> level: pass controller+port to reach it."""
+    calls = []
+
+    def fake_run(cmd, argv, timeout=0):
+        calls.append(argv)
+        return 0, "ok", ""
+
+    monkeypatch.setattr(tools_mod, "_run", fake_run)
+    monkeypatch.setattr(tools_mod, "_aci_cmd", lambda: ["aci"])
+
+    out = json.loads(tools_mod.aci_set_port({"controller": "tent", "port": 1, "level": "loud", "confirm": "SET"}))
+    assert "whole number" in out["error"], out
+    out = json.loads(tools_mod.aci_set_port({"controller": "tent", "port": 1, "level": 11, "confirm": "SET"}))
+    assert "between 0 and 10" in out["error"], out
+    assert calls == [], "a bad level must not spawn the ACI CLI"
+
+    out = json.loads(tools_mod.aci_set_port({"controller": "tent", "port": 1, "level": 5, "confirm": "SET"}))
+    assert "error" not in out, out
+    assert calls == [["set", "tent", "1", "--level", "5"]], calls
 
 
 def test_record_verdict_never_raises_on_junk(tools_mod, monkeypatch):
@@ -142,3 +163,100 @@ def test_record_verdict_never_raises_on_junk(tools_mod, monkeypatch):
             json.loads(tools_mod.cannaai_record_verdict(args))
         except Exception as exc:  # noqa: BLE001
             pytest.fail(f"record_verdict raised for {args!r}: {exc!r}")
+
+
+# ------------------------------------------------------------ record_verdict validation
+
+
+def _capture_http(tools_mod, monkeypatch, status=201, response=None):
+    seen = {}
+
+    def fake(method, path, body=None, timeout=0):
+        seen.update({"method": method, "path": path, "body": body})
+        return status, ({"success": True} if response is None else response)
+
+    monkeypatch.setattr(tools_mod, "_http", fake)
+    return seen
+
+
+def _verdict(tools_mod, **args):
+    return json.loads(tools_mod.cannaai_record_verdict(args))
+
+
+def test_record_verdict_ranges_and_types(tools_mod, monkeypatch):
+    seen = _capture_http(tools_mod, monkeypatch)
+    for conf in (-5, 150, float("inf"), float("nan"), True):
+        out = _verdict(tools_mod, plant_id="p1", diagnosis="ok", confidence=conf)
+        assert "error" in out, (conf, out)
+    for score in (-1, 101, float("inf"), float("nan"), True):
+        out = _verdict(tools_mod, plant_id="p1", health_score=score)
+        assert "error" in out, (score, out)
+    assert seen == {}, "rejected input must never reach HTTP"
+
+
+def test_record_verdict_confirms_valid_numbers(tools_mod, monkeypatch):
+    seen = _capture_http(tools_mod, monkeypatch)
+    out = _verdict(tools_mod, plant_id="p1", diagnosis="ok", health_score="100", confidence=70)
+    assert "error" not in out, out
+    assert seen["body"]["healthScore"] == 100.0
+    assert seen["body"]["confidence"] == 0.7
+
+
+def test_record_verdict_urgency_is_an_enum(tools_mod, monkeypatch):
+    seen = _capture_http(tools_mod, monkeypatch)
+    out = _verdict(tools_mod, plant_id="p1", diagnosis="ok", urgency="banana")
+    assert "urgency must be one of" in out["error"], out
+    assert seen == {}
+    out = _verdict(tools_mod, plant_id="p1", diagnosis="ok", urgency="HIGH")
+    assert "error" not in out, out
+    assert seen["body"]["urgency"] == "high"
+
+
+def test_record_verdict_bounds_every_list_entry(tools_mod, monkeypatch):
+    seen = _capture_http(tools_mod, monkeypatch)
+    huge = "x" * 5000
+    out = _verdict(tools_mod, plant_id="p1", diagnosis="ok",
+                   issues=[huge, {"note": huge}], recommendations=huge)
+    assert "error" not in out, out
+    issues = seen["body"]["issues"]
+    assert len(issues) == 2 and all(isinstance(i, str) and len(i) <= 500 for i in issues), issues
+    assert seen["body"]["recommendations"] == [huge[:2000]]
+
+
+def test_record_verdict_accepts_a_bare_string_issues(tools_mod, monkeypatch):
+    seen = _capture_http(tools_mod, monkeypatch)
+    out = _verdict(tools_mod, plant_id="p1", diagnosis="ok", issues="thrips on lower fan leaves")
+    assert "error" not in out, out
+    assert seen["body"]["issues"] == ["thrips on lower fan leaves"]
+
+
+def test_record_verdict_refuses_dot_plant_ids(tools_mod, monkeypatch):
+    seen = _capture_http(tools_mod, monkeypatch)
+    for bad in (".", ".."):
+        out = _verdict(tools_mod, plant_id=bad, diagnosis="ok")
+        assert "error" in out, (bad, out)
+    assert seen == {}
+    _verdict(tools_mod, plant_id="p/1", diagnosis="ok")
+    assert seen["path"] == "/api/plants/p%2F1/analyses", seen
+
+
+def test_record_verdict_explains_a_404_as_not_recorded(tools_mod, monkeypatch):
+    _capture_http(tools_mod, monkeypatch, status=404, response={"error": "not found"})
+    error = _verdict(tools_mod, plant_id="p1", diagnosis="ok")["error"]
+    assert "NOT recorded" in error and "no /api/plants/<id>/analyses route" in error, error
+    assert "HTTP 404" in error
+
+
+def test_record_verdict_reports_unreachable_as_not_recorded(tools_mod, monkeypatch):
+    monkeypatch.setattr(tools_mod, "_http", lambda *a, **k: (0, "timed out"))
+    error = _verdict(tools_mod, plant_id="p1", diagnosis="ok")["error"]
+    assert "NOT recorded" in error and "unreachable" in error.lower(), error
+
+
+def test_http_refuses_an_unencodable_body_without_raising(tools_mod):
+    class Weird:
+        def __str__(self):
+            raise TypeError("nope")
+
+    status, message = tools_mod._http("POST", "/api/x", body={"bad": Weird()})
+    assert status == 0 and "could not encode request body" in message, (status, message)

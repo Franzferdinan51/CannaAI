@@ -2022,7 +2022,9 @@ function Page({ ctx, mounted }) {
         result.fullReportPath ? 'Scan context JSON: ' + result.fullReportPath : null,
         'Reply in chat with a detailed grower-style assessment: health verdict, visible issues, bud development for the stage, pest/disease signs, and what to watch. State limitations when the photo cannot show something.',
         (result.plant && result.plant.id)
-          ? 'After your assessment, record it on the plant so CannaAI\'s timeline and health trend show this reading: call cannaai_record_verdict with plant_id "' + result.plant.id + '", health_score (0-100), diagnosis (your verdict), urgency, confidence, issues, recommendations and scan_id "' + job.jobId + '".'
+          // JSON.stringify the ids: a quote or a newline in an id must not break the
+          // quoting of this instruction or inject extra prompt lines.
+          ? 'After your assessment, record it on the plant so CannaAI\'s timeline and health trend show this reading: call cannaai_record_verdict with plant_id ' + JSON.stringify(String(result.plant.id)) + ', health_score (0-100), diagnosis (your verdict), urgency, confidence, issues, recommendations and scan_id ' + JSON.stringify(String(job.jobId)) + '.'
           : null,
       ].filter(Boolean);
       const sid = host.state && host.state.activeSessionId ? host.state.activeSessionId.get() : null;

@@ -97,6 +97,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _token_hint(url: str) -> str:
+    """What to tell someone whose CannaAI answered 401/403.
+
+    The API token is only ever sent over https or to loopback, so telling a
+    straight-http LAN/Tailscale user to 'set CANNAAI_API_TOKEN' would be advice
+    they cannot act on: name the transport rule when it applies.
+    """
+    if url.startswith("https://") or url.startswith("http://127.0.0.1") or url.startswith("http://localhost") \
+            or url.startswith("http://[::1]"):
+        return "set CANNAAI_API_TOKEN (or cannaai_api_token in local_config.json)."
+    return ("the API token is only sent over https:// or to 127.0.0.1 — this address is plain http, "
+            "so raise the token check on CannaAI, or expose it over https and use that URL.")
+
+
 def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
     """Probe ``base_url`` for CannaAI — answers, never raises.
 
@@ -126,7 +140,7 @@ def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
         if code in (401, 403):
             return {"reachable": True, "verified": True, "status": code, "url": probe_url,
                     "authRequired": True,
-                    "error": "CannaAI answered but rejected the credentials (HTTP %d) — set CANNAAI_API_TOKEN." % code}
+                    "error": "CannaAI answered but rejected the credentials (HTTP %d) — %s" % (code, _token_hint(base_url))}
         if code == 404:
             # An older CannaAI has no /api/health; any known route answering proves it.
             fallback_url = base_url.rstrip("/") + "/api/plants"
@@ -139,7 +153,7 @@ def _probe_cannai(base_url: str, timeout: float = 4.0) -> dict:
                 if exc2.code in (401, 403):
                     return {"reachable": True, "verified": True, "status": exc2.code, "url": fallback_url,
                             "authRequired": True,
-                            "error": "CannaAI answered but rejected the credentials (HTTP %d) — set CANNAAI_API_TOKEN." % exc2.code}
+                            "error": "CannaAI answered but rejected the credentials (HTTP %d) — %s" % (exc2.code, _token_hint(base_url))}
                 return {"reachable": True, "verified": False, "status": code, "url": probe_url, "authRequired": False,
                         "error": "Something answered at this address, but it does not look like CannaAI (%s → HTTP %d / %d)." % (probe_url, code, exc2.code)}
             except Exception:  # noqa: BLE001
@@ -160,4 +174,5 @@ __all__ = [
     "_env_cannai_url",
     "_normalize_cannai_url",
     "_probe_cannai",
+    "_token_hint",
 ]

@@ -103,14 +103,18 @@ def test_redirect_is_refused_and_not_followed(api, server):
 
 
 def test_nothing_listening_is_reachable_false(api):
-    # Bind then close a port so we know nothing is there.
+    # Keep the socket bound (never listen()ing) so no other process can take the
+    # port between picking it and the probe: a bound-but-not-listening port
+    # refuses connections deterministically.
     import socket
 
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    res = api.urls._probe_cannai(f"http://127.0.0.1:{port}", timeout=1.0)
+    try:
+        port = sock.getsockname()[1]
+        res = api.urls._probe_cannai(f"http://127.0.0.1:{port}", timeout=1.0)
+    finally:
+        sock.close()
     assert res["reachable"] is False and res["verified"] is False and res["error"], res
 
 
@@ -142,3 +146,13 @@ def test_probe_never_forwards_the_token_off_box(api, server, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_token_hint_names_the_transport_rule(api):
+    """A plain-http LAN user cannot act on 'set CANNAAI_API_TOKEN' — say why."""
+    loop = api.urls._token_hint("http://127.0.0.1:3000")
+    assert "CANNAAI_API_TOKEN" in loop and "https" not in loop, loop
+    lan = api.urls._token_hint("http://198.51.100.10:3000")
+    assert "only sent over https" in lan and "127.0.0.1" in lan, lan
+    tls = api.urls._token_hint("https://canna.example.com")
+    assert "CANNAAI_API_TOKEN" in tls, tls

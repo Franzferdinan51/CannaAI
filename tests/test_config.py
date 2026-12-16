@@ -9,13 +9,12 @@ from __future__ import annotations
 import json
 import os
 import stat
-import threading
 
 import pytest
 
 
 OK_CASES = [
-    ("100.88.161.36:3000", "http://100.88.161.36:3000"),
+    ("198.51.100.10:3000", "http://198.51.100.10:3000"),
     ("http://grow.lan:3000/", "http://grow.lan:3000"),
     ("https://canna.example.com", "https://canna.example.com"),
     ("  http://192.168.1.50:3000  ", "http://192.168.1.50:3000"),
@@ -119,7 +118,9 @@ def test_private_json_write_leaves_original_intact_on_failure(api, tmp_path):
     api.core._write_private_json(target, {"ok": True})
 
     class Boom:
-        def __init__(self):
+        # Construction succeeds; json.dumps(default=str) calls __str__ inside the
+        # writer, i.e. after the temp file exists — the path whose cleanup matters.
+        def __str__(self):
             raise TypeError("not serialisable")
 
     with pytest.raises(Exception):
@@ -130,7 +131,7 @@ def test_private_json_write_leaves_original_intact_on_failure(api, tmp_path):
 
 def test_token_only_travels_over_https_or_loopback(api, monkeypatch):
     monkeypatch.setenv("CANNAAI_API_TOKEN", "secret-token")
-    assert api.urls._auth_headers("http://100.88.161.36:3000/api/health") == {}, "clear-text LAN must not get the token"
+    assert api.urls._auth_headers("http://198.51.100.10:3000/api/health") == {}, "clear-text LAN must not get the token"
     assert api.urls._auth_headers("http://grow.lan:3000/api/health") == {}
     for url in ("https://canna.example.com/api/health", "http://127.0.0.1:3000/api/health",
                 "http://localhost:3000/api/health", "http://[::1]:3000/api/health"):

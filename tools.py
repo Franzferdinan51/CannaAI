@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import mimetypes
 import os
 import shutil
@@ -180,7 +181,10 @@ def _http(method: str, path: str, body: dict | None = None, timeout: int = 60):
     data = None
     headers = {"Accept": "application/json", **_auth_headers(url)}
     if body is not None:
-        data = json.dumps(body).encode()
+        try:
+            data = json.dumps(body, default=str).encode()
+        except Exception as e:  # noqa: BLE001 - never raise into the agent loop
+            return 0, f"could not encode request body: {type(e).__name__}: {e}"
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
@@ -866,6 +870,18 @@ def cannaai_analyze(args, **kwargs) -> str:
     return _clip(json.dumps(data, default=str)) if not isinstance(data, str) else _clip(data)
 
 
+_URGENCIES = ("none", "low", "moderate", "high", "critical")
+
+
+def _clip_json(value, limit: int) -> str:
+    """A JSON-or-str shorthand for one list entry, clipped to `limit` chars."""
+    try:
+        text = json.dumps(value, default=str, sort_keys=True)
+    except Exception:  # noqa: BLE001
+        text = str(value)
+    return text[:limit]
+
+
 def _mutate_tool(method: str, path: str, body: dict | None = None, timeout: int = 30) -> str:
     status, data = _http(method, path, body=body, timeout=timeout)
     if status == 0:
@@ -936,15 +952,21 @@ def cannaai_record_verdict(args, **kwargs) -> str:
     plant_id = str(args.get("plant_id") or "").strip()
     if not plant_id:
         return _err("plant_id is required — call cannaai_plants to get the plant's id")
+    if plant_id in (".", ".."):
+        # quote(safe="") leaves '.' alone, and /api/plants/../analyses normalises
+        # to a different route on the server.
+        return _err("plant_id must be the plant's id, not '.' or '..'")
     diagnosis = str(args.get("diagnosis") or "").strip()
     score_raw = args.get("health_score")
     score = None
     if score_raw is not None and score_raw != "":
+        if isinstance(score_raw, bool):
+            return _err("health_score must be a number between 0 and 100, not true/false")
         try:
             score = float(score_raw)
         except (TypeError, ValueError):
             return _err("health_score must be a number between 0 and 100")
-        if not 0 <= score <= 100:
+        if not math.isfinite(score) or not 0 <= score <= 100:
             return _err("health_score must be between 0 and 100")
     if not diagnosis and score is None:
         return _err("give a diagnosis and/or a health_score (0-100) so the record is useful")
@@ -955,17 +977,31 @@ def cannaai_record_verdict(args, **kwargs) -> str:
         body["healthScore"] = score
     urgency = str(args.get("urgency") or "").strip().lower()
     if urgency:
-        body["urgency"] = urgency[:20]
+        if urgency not in _URGENCIES:
+            return _err("urgency must be one of: " + ", ".join(_URGENCIES))
+        body["urgency"] = urgency
     conf_raw = args.get("confidence")
     if conf_raw is not None and conf_raw != "":
+        if isinstance(conf_raw, bool):
+            return _err("confidence must be a number (0-1 or 0-100), not true/false")
         try:
             conf = float(conf_raw)
         except (TypeError, ValueError):
             return _err("confidence must be a number (0-1 or 0-100)")
+        if not math.isfinite(conf) or conf < 0 or conf > 100:
+            return _err("confidence must be between 0 and 1 (or 0 and 100)")
         body["confidence"] = conf if conf <= 1 else conf / 100.0
     issues = args.get("issues")
+    if isinstance(issues, str) and issues.strip():
+        issues = [issues.strip()]
     if isinstance(issues, list):
-        body["issues"] = [i if isinstance(i, (str, dict)) else str(i) for i in issues][:50]
+        clean: list = []
+        for item in issues[:50]:
+            if isinstance(item, dict):
+                clean.append(_clip_json(item, 500))
+            else:
+                clean.append(str(item)[:500])
+        body["issues"] = clean
     recs = args.get("recommendations")
     if isinstance(recs, str) and recs.strip():
         recs = [recs.strip()]
@@ -975,7 +1011,17 @@ def cannaai_record_verdict(args, **kwargs) -> str:
         body["scanId"] = str(args.get("scan_id"))[:120]
     if args.get("model"):
         body["model"] = str(args.get("model"))[:120]
-    return _mutate_tool("POST", "/api/plants/" + urllib.parse.quote(plant_id, safe="") + "/analyses", body)
+    path = "/api/plants/" + urllib.parse.quote(plant_id, safe="") + "/analyses"
+    status, data = _http("POST", path, body=body, timeout=30)
+    if status == 0:
+        return _err(f"CannaAI backend unreachable at {_cannai_url()} ({data}) — verdict NOT recorded")
+    if status == 404:
+        return _err(f"POST {path} returned HTTP 404 — either no plant has that id, or this CannaAI "
+                    "build has no /api/plants/<id>/analyses route (it needs the build with POST "
+                    "/api/plants/[id]/analyses). The verdict was NOT recorded.")
+    if status >= 400:
+        return _err(f"POST {path} returned HTTP {status}: {_clip(str(data))} — verdict NOT recorded")
+    return _clip(json.dumps(data, default=str)) if not isinstance(data, str) else _clip(data)
 
 
 # ---------------------------------------------------------------- schemas
