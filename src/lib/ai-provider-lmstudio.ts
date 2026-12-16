@@ -705,6 +705,10 @@ export async function executeWithLMStudio(
     model?: string;
     baseUrl?: string;
     image?: string;
+    /** Multiple images for one request (e.g. top + under-canopy views).
+     *  Sent as multiple image_url parts on the last user turn, in order.
+     *  Combined with `image` when both are given (`image` first). */
+    images?: string[];
     temperature?: number;
     useVision?: boolean;
     timeout?: number;
@@ -714,7 +718,8 @@ export async function executeWithLMStudio(
   } = {},
 ) {
   const messageImage = findMessageImage(messages);
-  const wantsVision = options.useVision !== false && (Boolean(options.image) || Boolean(messageImage));
+  const wantsVision = options.useVision !== false
+    && (Boolean(options.image) || Boolean(options.images?.length) || Boolean(messageImage));
   const model = await resolveModel(wantsVision ? 'vision' : 'text', options.model, options.baseUrl, options.apiKey);
   // True when this call runs on the deployment-pinned vision model
   // (as opposed to a caller-chosen or fallback model). Only pinned
@@ -728,7 +733,16 @@ export async function executeWithLMStudio(
   }
 
   let formattedMessages = messages;
-  const normalizedImage = normalizeImageUrl(options.image) || (wantsVision ? messageImage : undefined);
+  const normalizedImages = [
+    ...(options.image ? [normalizeImageUrl(options.image)] : []),
+    ...(Array.isArray(options.images)
+      ? options.images.map((img) => normalizeImageUrl(img))
+      : []),
+  ].filter((url): url is string => Boolean(url));
+  if (normalizedImages.length === 0 && wantsVision && messageImage) {
+    normalizedImages.push(messageImage);
+  }
+  const normalizedImage = normalizedImages[0];
 
   if (normalizedImage && options.useVision !== false) {
     // Attach the image only to the last user turn. The previous implementation
@@ -756,7 +770,10 @@ export async function executeWithLMStudio(
           role: 'user',
           content: [
             { type: 'text', text },
-            { type: 'image_url', image_url: { url: normalizedImage } },
+            ...normalizedImages.map((url) => ({
+              type: 'image_url',
+              image_url: { url },
+            })),
           ],
         };
       }

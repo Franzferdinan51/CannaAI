@@ -36,6 +36,7 @@ import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { getPersistedLMStudioSettings } from '@/lib/lmstudio-settings';
 import { getPersistedJobModels, resolveAgentModel, resolveAnalyzeChatModel, resolveAnalyzeVisionModel } from '@/lib/job-models';
+import { assessEnvironment, applyEnvironmentCap, detectCannedResult } from '@/lib/environment-cap';
 
 // Environment detection
 const isStaticExport = process.env.BUILD_MODE === 'static';
@@ -85,6 +86,22 @@ const AnalysisRequestSchema = z.object({
   growthStage: z.string().max(100).optional().transform(val => val?.trim()),
   temperatureUnit: z.enum(['C', 'F']).optional().default('F'),
   plantImage: z.string().max(50 * 1024 * 1024).optional(), // 50MB max base64
+  // Optional second view of the same run: the Spectron under-canopy frame.
+  // When both views are supplied they are analyzed together in one vision
+  // request — lower-canopy symptoms are invisible in the top view alone.
+  underCanopyImage: z.string().max(50 * 1024 * 1024).optional(), // 50MB max base64
+  // Optional bare filename of the submitted top frame in the tent-camera
+  // store (e.g. "2026-12-15-pm-spectron.jpg"). When no underCanopyImage is
+  // supplied, the matching "-spectron-bottom" sibling frame is paired in
+  // server-side so camera agents that only upload the top frame still get
+  // a two-view analysis.
+  imageFilename: z.string().max(200).optional().transform(val => val?.trim() || undefined),
+  // Optional caller-measured VPD (kPa). When absent, the deterministic
+  // environment check computes air VPD from temperature + humidity.
+  vpd: z.union([
+    z.string().regex(/^\d*\.?\d*$/).transform(val => val === '' ? undefined : parseFloat(val)),
+    z.number().optional()
+  ]).optional().transform(val => (typeof val === 'number' && isNaN(val)) ? undefined : val),
   // Optional per-request override used by local clients and agent captures.
   // The server still validates that the selected model is available before
   // sending it to LM Studio.
@@ -287,6 +304,9 @@ export async function POST(request: NextRequest) {
       if (rawBody.plantImage) {
         rawBody.plantImage = normalizeBase64ImageData(rawBody.plantImage);
       }
+      if (rawBody.underCanopyImage) {
+        rawBody.underCanopyImage = normalizeBase64ImageData(rawBody.underCanopyImage);
+      }
 
       body = AnalysisRequestSchema.parse(rawBody);
     } catch (validationError) {
@@ -346,6 +366,9 @@ export async function POST(request: NextRequest) {
       growthStage,
       temperatureUnit,
       plantImage,
+      underCanopyImage,
+      imageFilename,
+      vpd,
       model: requestedModel,
       baseUrl: requestedBaseUrl,
       pestDiseaseFocus,
@@ -387,6 +410,8 @@ export async function POST(request: NextRequest) {
     // Process plant image if provided
     let processedImageInfo = null;
     let imageBase64ForAI = null;
+    let secondaryImageInfo = null;
+    let secondaryImageBase64ForAI = null;
 
     if (plantImage) {
       try {
@@ -499,6 +524,80 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // SECOND VIEW (under-canopy): resolve the second Spectron frame for
+    // this run — explicitly uploaded via underCanopyImage, or paired
+    // server-side from the tent-camera store when the caller named the top
+    // frame's file. Lower-canopy symptoms (the chlorosis found on
+    // 2026-12-15) are invisible in the top view alone, and a top-only
+    // pipeline graded them "healthy" for weeks.
+    let secondaryImageSource: string | null = underCanopyImage || null;
+    if (!secondaryImageSource && imageFilename && plantImage) {
+      try {
+        const { findTentFrameByFilename, readTentFrame } = await import('@/lib/plant-images');
+        const mainFrame = await findTentFrameByFilename(imageFilename);
+        if (mainFrame && mainFrame.view === 'main') {
+          const bottomName = mainFrame.filename.replace(/-spectron(\.[^.]+)$/i, '-spectron-bottom$1');
+          const bottomFrame = await findTentFrameByFilename(bottomName);
+          if (bottomFrame) {
+            const { buffer } = await readTentFrame(bottomFrame.filename);
+            secondaryImageSource = buffer.toString('base64');
+            log.info('analyze.under_canopy_paired', { main: mainFrame.filename, bottom: bottomFrame.filename });
+          }
+        }
+      } catch (pairError) {
+        log.warn('analyze.under_canopy_pairing_failed', { error: pairError instanceof Error ? pairError.message : 'unknown' });
+      }
+    }
+
+    if (secondaryImageSource) {
+      try {
+        const { buffer } = base64ToBuffer(secondaryImageSource);
+        const { getImageMetadata } = await import('@/lib/image-simple');
+        const secondaryMetadata = await getImageMetadata(buffer);
+        const secondaryMegapixels = (secondaryMetadata.width || 0) * (secondaryMetadata.height || 0) / 1000000;
+        // Same adaptive tiers as the main image pipeline above.
+        const secondaryOptions = secondaryMegapixels > 20
+          ? { width: 1600, height: 1600, quality: 90, format: 'JPEG' as const, withoutEnlargement: true, fastShrinkOnLoad: false }
+          : secondaryMegapixels > 8
+            ? { width: 1200, height: 1200, quality: 90, format: 'JPEG' as const, withoutEnlargement: true, fastShrinkOnLoad: false }
+            : secondaryMegapixels > 2
+              ? { width: 1000, height: 1000, quality: 90, format: 'JPEG' as const, withoutEnlargement: true, fastShrinkOnLoad: false }
+              : { width: 800, height: 800, quality: 90, format: 'JPEG' as const, withoutEnlargement: true, fastShrinkOnLoad: false };
+        const { processImageForVisionModel } = await import('@/lib/image-simple');
+        const processedSecondary = await processImageForVisionModel(buffer, secondaryOptions);
+        secondaryImageInfo = {
+          originalSize: processedSecondary.originalSize,
+          compressedSize: processedSecondary.compressedSize,
+          dimensions: `${processedSecondary.metadata.width}x${processedSecondary.metadata.height}`,
+          format: processedSecondary.metadata.format,
+          originalDimensions: `${secondaryMetadata.width}x${secondaryMetadata.height}`
+        };
+        secondaryImageBase64ForAI = processedSecondary.base64;
+        if (processedImageInfo) {
+          (processedImageInfo as any).views = ['main', 'bottom'];
+          (processedImageInfo as any).secondaryImage = secondaryImageInfo;
+        }
+        log.info('analyze.under_canopy_processed', { processedBytes: processedSecondary.compressedSize });
+      } catch (secondaryError) {
+        // An explicitly uploaded second view that cannot be processed
+        // fails closed, exactly like the main image. A server-paired frame
+        // that fails only loses the enhancement — the run continues with
+        // the single-view analysis and the warning is logged.
+        if (underCanopyImage) {
+          log.warn('analyze.under_canopy_processing_failed', { error: secondaryError instanceof Error ? secondaryError.message : 'unknown' });
+          const response = NextResponse.json({
+            success: false,
+            error: 'Under-canopy image processing failed; the photos were not analyzed.',
+            details: secondaryError instanceof Error ? secondaryError.message : 'Invalid image data',
+          }, { status: 422 });
+          return addSecurityHeaders(response);
+        }
+        log.warn('analyze.under_canopy_processing_failed_fallback', { error: secondaryError instanceof Error ? secondaryError.message : 'unknown' });
+        secondaryImageBase64ForAI = null;
+        secondaryImageInfo = null;
+      }
+    }
+
     // Two-stage diagnosis: run the fast triage classifier first when the
     // caller asked for it. Triage never replaces the deep analysis in `auto`
     // mode — its findings focus the V2 prompt instead.
@@ -559,6 +658,14 @@ export async function POST(request: NextRequest) {
       hasImage: !!imageBase64ForAI
     });
 
+    // When both Spectron views are attached, say so explicitly: the first
+    // image is the top/main canopy, the second is the under-canopy view of
+    // the same plants in the same run. Without this note a vision model
+    // can treat the pair as two unrelated plants.
+    const effectivePrompt = secondaryImageBase64ForAI
+      ? prompt + '\n\n📸 TWO VIEWS ATTACHED: the first image is the top/main canopy view and the second image is the under-canopy view of the same plants in the same run. Assess BOTH views. Lower-canopy symptoms (chlorosis, spotting, die-off, pests under leaves) are usually only visible in the under-canopy view and must be reflected in the diagnosis and health score.'
+      : prompt;
+
     log.info('analyze.started', {
       strain,
       growthStage,
@@ -589,7 +696,9 @@ export async function POST(request: NextRequest) {
     // uploads of the same plant photo from the same mobile device.
     const analyzeCache = getAnalyzeCache();
     const cacheKey = analyzeCache.buildKey({
-      imageBase64: imageBase64ForAI,
+      imageBase64: secondaryImageBase64ForAI
+        ? `${imageBase64ForAI}.${secondaryImageBase64ForAI}`
+        : imageBase64ForAI,
       strain, growthStage, medium, leafSymptoms,
       phLevel, temperature, humidity,
       model: resolvedLMStudioModel,
@@ -703,9 +812,10 @@ export async function POST(request: NextRequest) {
         let lmStudioRaw;
         try {
           lmStudioRaw = await executeWithLMStudio(
-            [{ role: 'user', content: prompt }],
+            [{ role: 'user', content: effectivePrompt }],
             {
               image: imageBase64ForAI,
+              ...(secondaryImageBase64ForAI ? { images: [secondaryImageBase64ForAI] } : {}),
               ...(lmStudioModel ? { model: lmStudioModel } : {}),
               ...(effectiveBaseUrl ? { baseUrl: effectiveBaseUrl } : {}),
               ...(effectiveApiKey ? { apiKey: effectiveApiKey } : {}),
@@ -878,9 +988,10 @@ export async function POST(request: NextRequest) {
         const lmStudioModel = resolvedLMStudioModel;
         try {
           const retryRaw = await executeWithLMStudio(
-            [{ role: 'user', content: prompt + JSON_ONLY_RETRY_SUFFIX }],
+            [{ role: 'user', content: effectivePrompt + JSON_ONLY_RETRY_SUFFIX }],
             {
               image: imageBase64ForAI,
+              ...(secondaryImageBase64ForAI ? { images: [secondaryImageBase64ForAI] } : {}),
               ...(lmStudioModel ? { model: lmStudioModel } : {}),
               ...(effectiveBaseUrl ? { baseUrl: effectiveBaseUrl } : {}),
               ...(effectiveApiKey ? { apiKey: effectiveApiKey } : {}),
@@ -988,6 +1099,73 @@ export async function POST(request: NextRequest) {
       throw error; // Re-throw to be handled by outer catch block
     }
 
+    // DETERMINISTIC ENVIRONMENT CAP (2026-12-15): whether the tent climate
+    // sits inside the stage band is arithmetic, not a model opinion. The
+    // pinned vision model called 43.5% RH / VPD 1.67 "within optimal" on an
+    // early-flower run and scored it 92; the cap in environment-cap.ts now
+    // recomputes the environment from the actual readings and caps the
+    // headline score accordingly. The model's own score and prose are
+    // preserved on the result (environmentCap.modelScore) — the correction
+    // is additive, never a silent rewrite.
+    try {
+      const humidityValue = typeof humidity === 'string' ? parseFloat(humidity) : humidity;
+      const temperatureF = temperatureCelsius !== undefined
+        ? (temperatureCelsius * 9) / 5 + 32
+        : undefined;
+      const assessment = assessEnvironment(
+        {
+          temperatureF,
+          humidity: typeof humidityValue === 'number' && !isNaN(humidityValue) ? humidityValue : undefined,
+          vpd: typeof vpd === 'number' && !isNaN(vpd) ? vpd : undefined,
+        },
+        growthStage,
+      );
+      analysisResult = applyEnvironmentCap(analysisResult as any, assessment);
+      if (assessment.outOfBand) {
+        log.info('analyze.environment_cap', {
+          stage: assessment.stage,
+          penalty: assessment.penalty,
+          scoreCap: assessment.scoreCap,
+          modelScore: (analysisResult as any)?.environmentCap?.modelScore,
+          finalScore: (analysisResult as any)?.healthScore,
+        });
+      }
+    } catch (capError) {
+      log.warn('analyze.environment_cap_failed', { error: capError instanceof Error ? capError.message : 'unknown' });
+    }
+
+    // CANNED-RESULT FLAG (2026-12-15): 25 of the last 30 stored analyses
+    // were healthScore 92 with byte-identical diagnosis text — a verdict
+    // that never changes is not a measurement. When this result's model
+    // score AND diagnosis match the previous 3 stored analyses, mark it
+    // cannedSuspected on the result (and in the response metadata) instead
+    // of presenting it as a fresh reading. The model's output is stored
+    // exactly as returned; the flag rides alongside it.
+    try {
+      const previousRows = await withAnalysisDatabaseTimeout(
+        prisma.plantAnalysis.findMany({
+          orderBy: { createdAt: 'desc' },
+          take: 3,
+          select: { result: true },
+        }),
+      );
+      const canned = detectCannedResult(
+        analysisResult as any,
+        previousRows.map((row) => row.result),
+      );
+      (analysisResult as any).cannedSuspected = canned.cannedSuspected;
+      (analysisResult as any).cannedCheck = canned;
+      if (canned.cannedSuspected) {
+        log.warn('analyze.canned_suspected', {
+          identicalStreak: canned.identicalStreak,
+          healthScore: (analysisResult as any)?.healthScore,
+          diagnosis: (analysisResult as any)?.diagnosis,
+        });
+      }
+    } catch (cannedError) {
+      log.warn('analyze.canned_check_failed', { error: cannedError instanceof Error ? cannedError.message : 'unknown' });
+    }
+
     // Create comprehensive success response with enhanced metadata
     const response = NextResponse.json({
       success: true,
@@ -1002,6 +1180,9 @@ export async function POST(request: NextRequest) {
         timestamp: new Date().toISOString(),
         model: resolvedLMStudioModel || (analysisResult as any)?.analysisMetadata?.model || null,
         visionUsed: !!imageBase64ForAI,
+        imageViews: secondaryImageBase64ForAI ? ['main', 'bottom'] : (imageBase64ForAI ? ['main'] : []),
+        cannedSuspected: (analysisResult as any)?.cannedSuspected ?? false,
+        environmentCap: (analysisResult as any)?.environmentCap ?? null,
         version: '4.0.0-Enhanced-Comprehensive',
         contract: {
           id: 'cannaai.analysis.agent.v1',
@@ -1076,7 +1257,9 @@ export async function POST(request: NextRequest) {
               model: resolvedLMStudioModel,
               baseUrl: effectiveBaseUrl,
               observationScope,
-              expectedPlantCount
+              expectedPlantCount,
+              imageViews: secondaryImageBase64ForAI ? ['main', 'bottom'] : (imageBase64ForAI ? ['main'] : []),
+              imageFilename: imageFilename || undefined
             },
             result: analysisResult,
             provider: usedProvider,
