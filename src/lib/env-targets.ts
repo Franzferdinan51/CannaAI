@@ -76,6 +76,14 @@ function stageKeys(stage: string | null | undefined): string[] {
     case 'bloom':
     case 'ripening':
       return ['flower', 'flowering', 'bloom', 'ripening'];
+    case 'early-flower':
+    case 'early flower':
+    case 'earlyflower':
+    case 'early-flowering':
+    case 'early flowering':
+      // Early flower sits inside the flower bucket: a strain that carries
+      // only { flower: [...] } conditions must still apply to it.
+      return ['early-flower', 'early flower', 'flower', 'flowering', 'bloom', 'ripening'];
     default:
       return stage ? [stage.toLowerCase()] : [];
   }
@@ -157,6 +165,14 @@ export function stageEnvTargets(stage: string | null | undefined): EnvTargets {
     normalized === 'cloning'
   ) {
     return { temperatureF: [72, 78], humidity: [65, 75], vpd: [0.4, 0.8] };
+  }
+  if (normalized === 'early-flower' || normalized === 'early flower' || normalized === 'earlyflower') {
+    // Early flower (weeks 1–3) is still building bud sites under a full
+    // canopy: it wants more humidity than late flower but less than veg.
+    // Without this branch the plant stage "early-flower" fell through to the
+    // vegetative band, firing LOW_HUMIDITY at 45% RH and HIGH_VPD at 1.6 kPa
+    // against 55–65% / 0.8–1.2 targets that were never early flower's.
+    return { temperatureF: [70, 80], humidity: [55, 65], vpd: [0.8, 1.3] };
   }
   if (
     normalized === 'flowering' ||

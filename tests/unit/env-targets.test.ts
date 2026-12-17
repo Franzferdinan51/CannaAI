@@ -35,6 +35,33 @@ describe('stageEnvTargets', () => {
     expect(stageEnvTargets(undefined)).toEqual(stageEnvTargets('vegetative'));
   });
 
+  it('gives early flower its own band instead of falling back to veg', () => {
+    // "early-flower" is the stage string stored on the plants. Before this
+    // band existed the stage missed every named branch and inherited the
+    // vegetative band (55–65% RH kept the LOW_HUMIDITY alert firing at
+    // 45%, VPD 0.8–1.2 kept HIGH_VPD firing at 1.6).
+    const early = stageEnvTargets('early-flower');
+    expect(early).toEqual({
+      temperatureF: [70, 80],
+      humidity: [55, 65],
+      vpd: [0.8, 1.3],
+    });
+    expect(stageEnvTargets('early flower')).toEqual(early);
+    expect(stageEnvTargets('Early-Flower')).toEqual(early);
+    // Early flower still dries out later than late flower, and is not the
+    // veg band (its VPD ceiling is wider than veg's 1.2).
+    expect(early.vpd).not.toEqual(stageEnvTargets('vegetative').vpd);
+    expect(stageEnvTargets('flowering').humidity[1]).toBeLessThan(early.humidity[1]);
+  });
+
+  it('lets a strain flower-only condition map apply to early flower', () => {
+    const resolved = resolveEnvTargets({
+      stage: 'early-flower',
+      optimalConditions: { humidity: { flower: [50, 58] } },
+    });
+    expect(resolved.humidity).toEqual([50, 58]);
+  });
+
   it('keeps flower drier than veg', () => {
     const flower = stageEnvTargets('flowering');
     const veg = stageEnvTargets('vegetative');

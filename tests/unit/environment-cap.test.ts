@@ -15,23 +15,23 @@ describe('computeVpdKpa', () => {
 
 describe('assessEnvironment', () => {
   it('flags the 2026-12-15 evening climate as out of band for early flower', () => {
-    // Probe: 75.0F (in band), 43.5% RH (below the 45-55 band),
-    // VPD 1.67 (above the 0.80-1.20 band).
+    // Probe: 75.0F (in band), 43.5% RH (below the 55-65 band),
+    // VPD 1.67 (above the 0.80-1.30 band).
     const a = assessEnvironment({ temperatureF: 75.0, humidity: 43.5 }, 'early-flower');
     expect(a.stage).toBe('early-flower');
     expect(a.outOfBand).toBe(true);
     expect(a.readings.vpdSource).toBe('computed');
     expect(a.readings.vpd).toBeCloseTo(1.67, 1);
-    // RH penalty 1.5 * 1.5 = 2.25->2.3 (rounded per metric), VPD penalty
-    // 0.47 * 60 = 28.2; total ~30.5 -> environment score ~70.
-    expect(a.environmentScore).toBeGreaterThanOrEqual(65);
-    expect(a.environmentScore).toBeLessThanOrEqual(75);
+    // RH penalty 1.5 * 11.5 = 17.3, VPD penalty 0.37 * 60 = 22.2;
+    // total ~39.5 -> environment score ~60.
+    expect(a.environmentScore).toBeGreaterThanOrEqual(55);
+    expect(a.environmentScore).toBeLessThanOrEqual(65);
     expect(a.scoreCap).toBe(a.environmentScore);
     expect(a.summary).toContain('Out of band for early-flower');
   });
 
   it('leaves an in-band climate unpenalized', () => {
-    const a = assessEnvironment({ temperatureF: 75, humidity: 50, vpd: 1.0 }, 'early-flower');
+    const a = assessEnvironment({ temperatureF: 75, humidity: 60, vpd: 1.0 }, 'early-flower');
     expect(a.outOfBand).toBe(false);
     expect(a.penalty).toBe(0);
     expect(a.environmentScore).toBe(100);
@@ -70,7 +70,7 @@ describe('applyEnvironmentCap', () => {
   });
 
   it('does not touch scores when the climate is in band', () => {
-    const assessment = assessEnvironment({ temperatureF: 75, humidity: 50, vpd: 1.0 }, 'early-flower');
+    const assessment = assessEnvironment({ temperatureF: 75, humidity: 60, vpd: 1.0 }, 'early-flower');
     const result: Record<string, any> = { healthScore: 88, diagnosis: 'Healthy', uncertainties: [] };
     const out = applyEnvironmentCap(result, assessment);
     expect(out.healthScore).toBe(88);

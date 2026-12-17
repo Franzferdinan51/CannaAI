@@ -33,7 +33,7 @@
  * program's early-flower targets:
  *   seedling/clone: 72–80 °F, 65–80% RH, VPD 0.40–0.80
  *   vegetative:     72–82 °F, 55–70% RH, VPD 0.80–1.20
- *   early flower:   70–80 °F, 45–55% RH, VPD 0.80–1.20
+ *   early flower:   70–80 °F, 55–65% RH, VPD 0.80–1.30
  *   flower (later): 68–80 °F, 40–55% RH, VPD 1.00–1.60
  *
  * VPD is taken from the request when the caller provides it; otherwise it
@@ -104,7 +104,7 @@ export function stageBandFor(stage: string | null | undefined): { label: string;
     return { label: 'seedling', band: { temperatureF: [72, 80], humidity: [65, 80], vpd: [0.4, 0.8] } };
   }
   if (s.includes('early') && s.includes('flower')) {
-    return { label: 'early-flower', band: { temperatureF: [70, 80], humidity: [45, 55], vpd: [0.8, 1.2] } };
+    return { label: 'early-flower', band: { temperatureF: [70, 80], humidity: [55, 65], vpd: [0.8, 1.3] } };
   }
   if (s.includes('flower') || s.includes('bloom') || s.includes('ripening')) {
     return { label: 'flower', band: { temperatureF: [68, 80], humidity: [40, 55], vpd: [1.0, 1.6] } };
