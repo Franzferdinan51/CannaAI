@@ -332,7 +332,7 @@ const SensorAlerts: React.FC<SensorAlertsProps> = ({
         {/* Controls Bar */}
         <div className="flex flex-wrap items-center gap-3 mb-6">
           {/* Search */}
-          <div className="relative flex-1 min-w-64">
+          <div className="relative flex-1 min-w-[180px] sm:min-w-64">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-4 h-4" />
             <input
               type="text"

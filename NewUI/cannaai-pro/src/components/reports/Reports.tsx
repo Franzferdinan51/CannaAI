@@ -535,7 +535,7 @@ export const Reports: React.FC<ReportsProps> = ({ className = '' }) => {
         {/* Filters and Controls */}
         <div className="flex flex-wrap items-center gap-4 mb-6">
           {/* Search */}
-          <div className="flex-1 min-w-[200px]">
+          <div className="flex-1 min-w-[160px] sm:min-w-[200px]">
             <div className="relative">
               <Search className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
               <input

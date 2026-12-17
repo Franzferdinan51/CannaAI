@@ -438,7 +438,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
               </div>
 
               {/* Report Metadata */}
-              <div className="grid grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                 <div>
                   <p className="text-sm text-gray-500">Type</p>
                   <p className="font-medium capitalize">{report.type}</p>
@@ -1162,7 +1162,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                   <label className="block text-sm font-medium text-gray-300 mb-2">
                     Default Export Format
                   </label>
-                  <div className="grid grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     {['pdf', 'csv', 'excel', 'json'].map((format) => (
                       <button
                         key={format}

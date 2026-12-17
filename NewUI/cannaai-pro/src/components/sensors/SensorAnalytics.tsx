@@ -209,15 +209,15 @@ const SensorAnalytics: React.FC<SensorAnalyticsProps> = ({
     <div className={`flex-1 overflow-y-auto p-6 bg-gray-900 ${className}`}>
       {/* Header */}
       <div className="mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="min-w-0">
             <h1 className="text-3xl font-bold text-white mb-2 flex items-center gap-3">
               <BarChart3 className="w-8 h-8 text-emerald-400" />
               Sensor Analytics
             </h1>
             <p className="text-gray-400">Historical data analysis and sensor performance metrics</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setAutoRefresh(!autoRefresh)}

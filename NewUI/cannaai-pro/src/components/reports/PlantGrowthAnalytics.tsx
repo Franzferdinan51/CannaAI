@@ -291,17 +291,17 @@ export const PlantGrowthAnalytics: React.FC<PlantGrowthAnalyticsProps> = ({
   return (
     <div className={`space-y-6 ${className}`}>
       {/* Header Controls */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-4 min-w-0">
           {/* Search */}
-          <div className="relative">
+          <div className="relative flex-1 min-w-[170px] sm:flex-none">
             <Search className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
             <input
               type="text"
               placeholder="Search plants..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-10 pr-4 py-2 bg-[#1A1D23] border border-gray-700 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500 w-64"
+              className="pl-10 pr-4 py-2 bg-[#1A1D23] border border-gray-700 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500 w-full sm:w-64"
             />
           </div>
 

@@ -247,8 +247,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
   return (
     <div ref={dashboardRef} className={`space-y-6 ${className}`}>
       {/* Header Controls */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-4 min-w-0">
           {/* Time Range Selector */}
           <div className="flex bg-[#1A1D23] border border-gray-700 rounded-lg">
             {(['1h', '6h', '24h', '7d', '30d', '90d'] as const).map((range) => (
