@@ -27,6 +27,7 @@ Configuration (first hit wins, nothing personal ships in this repo):
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import math
 import mimetypes
@@ -207,6 +208,160 @@ def _clip(text: str) -> str:
     if len(text) > MAX_TEXT:
         return text[:MAX_TEXT] + f"\n... [truncated, {len(text)} chars total]"
     return text
+
+
+# Honesty fields that must survive truncation of cannaai_analyze output:
+# environmentCap (the backend's deterministic climate cap) and
+# cannedSuspected (repeat-verdict flag). _clip head-slices at MAX_TEXT, so
+# a large report blob serialized first used to push both fields past the
+# cut entirely. _clip_analyze instead pins them at the top level and trims
+# lower-priority bulk (long strings, then whole non-pinned keys) until the
+# payload fits — the pinned fields are trimmed only as a last resort and
+# their keys are never removed.
+_PINNED_KEYS = ("environmentCap", "cannedSuspected")
+
+
+def _honesty_fields(data):
+    """Extract (environmentCap, cannedSuspected) from an analyze payload.
+
+    Mirrors cannaai_scan: fields may sit on the analysis object or the
+    response top level. Defaults match scan semantics ({} / False) so the
+    keys are present in agent-visible output even when the backend omits
+    them. Values are preserved verbatim when present.
+    """
+    if not isinstance(data, dict):
+        return {}, False
+    analysis = data.get("analysis") if isinstance(data.get("analysis"), dict) else {}
+    env_cap = analysis.get("environmentCap")
+    if not isinstance(env_cap, dict) and isinstance(data.get("environmentCap"), dict):
+        env_cap = data["environmentCap"]
+    if not isinstance(env_cap, dict):
+        env_cap = {}
+    canned = analysis.get("cannedSuspected")
+    if canned is None:
+        canned = data.get("cannedSuspected")
+    if canned is None:
+        canned = False
+    return env_cap, canned
+
+
+def _get_at_path(obj, path):
+    for part in path:
+        obj = obj[part]
+    return obj
+
+
+def _set_at_path(obj, path, value):
+    parent = _get_at_path(obj, path[:-1])
+    parent[path[-1]] = value
+
+
+def _largest_string_path(obj, path=()):
+    """Path of the longest string value, skipping pinned subtrees."""
+    best = None
+
+    def walk(node, cur):
+        nonlocal best
+        if isinstance(node, str):
+            if cur and (cur[0] in _PINNED_KEYS or cur[-1] in _PINNED_KEYS):
+                return
+            if best is None or len(node) > best[0]:
+                best = (len(node), cur)
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                walk(v, cur + (k,))
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                walk(v, cur + (i,))
+
+    walk(obj, path)
+    return best[1] if best else None
+
+
+def _clip_analyze(data) -> str:
+    """Serialize an /api/analyze payload guaranteeing the honesty fields.
+
+    Payloads that already fit are returned with only the pinned top-level
+    keys added/setdefaulted (nested originals untouched). Oversize
+    payloads are trimmed structurally — largest non-pinned strings first
+    (halved each pass), then largest non-pinned top-level keys — until the
+    JSON fits MAX_TEXT, so environmentCap/cannedSuspected survive at any
+    payload size. They are shrunk only if nothing else remains, and their
+    keys are never dropped.
+    """
+    if isinstance(data, str):
+        try:
+            parsed = json.loads(data)
+        except Exception:
+            parsed = None
+        if not isinstance(parsed, dict):
+            if len(data) <= MAX_TEXT:
+                return data
+            return json.dumps({
+                "environmentCap": {}, "cannedSuspected": False,
+                "_truncated": True,
+                "rawTruncated": data[: max(0, MAX_TEXT - 200)],
+            }, default=str)
+        data = parsed
+
+    if not isinstance(data, dict):
+        return _clip(json.dumps(data, default=str))
+
+    env_cap, canned = _honesty_fields(data)
+    working = copy.deepcopy(data)
+    working["environmentCap"] = copy.deepcopy(env_cap)
+    working["cannedSuspected"] = copy.deepcopy(canned)
+    text = json.dumps(working, default=str)
+    if len(text) <= MAX_TEXT:
+        return text
+
+    working["_truncated"] = (
+        f"payload exceeded {MAX_TEXT} chars ({len(text)} total); "
+        "bulk fields trimmed, environmentCap/cannedSuspected preserved verbatim")
+
+    def _size() -> int:
+        return len(json.dumps(working, default=str))
+
+    # Phase 1: halve the largest non-pinned string until it fits or no
+    # meaningfully large string remains.
+    while _size() > MAX_TEXT:
+        path = _largest_string_path(working)
+        if path is None:
+            break
+        value = _get_at_path(working, path)
+        if len(value) <= 64:
+            break
+        _set_at_path(working, path, value[: max(64, len(value) // 2)])
+
+    # Phase 2: drop the largest non-pinned top-level keys one at a time.
+    while _size() > MAX_TEXT:
+        droppable = [k for k in working
+                     if k not in _PINNED_KEYS and k != "_truncated"]
+        if not droppable:
+            break
+        biggest = max(droppable,
+                      key=lambda k: len(json.dumps(working[k], default=str)))
+        del working[biggest]
+
+    # Phase 3 (last resort): only the pinned keys remain and still do not
+    # fit (e.g. a gigantic environmentCap value). Shrink their contents —
+    # keys always stay.
+    if _size() > MAX_TEXT:
+        working["cannedSuspected"] = bool(working["cannedSuspected"])
+        env = working.get("environmentCap")
+        if isinstance(env, dict):
+            for k, v in list(env.items()):
+                if isinstance(v, str) and len(v) > 32:
+                    env[k] = v[:32]
+                elif isinstance(v, list):
+                    env[k] = v[:1]
+        while _size() > MAX_TEXT and isinstance(working.get("environmentCap"), dict) \
+                and working["environmentCap"]:
+            working["environmentCap"].pop(next(iter(working["environmentCap"])))
+        if _size() > MAX_TEXT:
+            working["environmentCap"] = {}
+
+    return json.dumps(working, default=str)
 
 
 def _run(cmd: list[str] | None, argv: list[str], timeout: int = 60) -> tuple[int, str, str]:
@@ -932,7 +1087,7 @@ def cannaai_analyze(args, **kwargs) -> str:
         return _err(f"CannaAI backend unreachable at {_cannai_url()} ({data})")
     if status >= 400:
         return _err(f"POST /api/analyze returned HTTP {status}: {_clip(str(data))}")
-    return _clip(json.dumps(data, default=str)) if not isinstance(data, str) else _clip(data)
+    return _clip_analyze(data)
 
 
 _URGENCIES = ("none", "low", "moderate", "high", "critical")

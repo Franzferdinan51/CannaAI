@@ -231,6 +231,56 @@ def main():
     assert _api.urls._normalize_cannai_url("http://[::1")[1], "malformed IPv6 must be rejected, not raise"
     assert _api.urls._normalize_cannai_url("grow.lan:3000\nrm -rf /")[1], "control characters must be rejected"
     print("connection config OK: normalise, save (keeps other keys), clear, refuse bad URL")
+    # Honesty fields must survive _clip truncation of cannaai_analyze:
+    # a maximal payload whose bulk serializes before environmentCap /
+    # cannedSuspected must still surface both, verbatim, within MAX_TEXT.
+    import copy as _copy
+    import tempfile as _tf
+
+    def _analyze_with(payload):
+        def _fake(method, path, body=None, timeout=60):
+            return 200, _copy.deepcopy(payload)
+        _orig = tools._http
+        tools._http = _fake
+        try:
+            with _tf.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
+                f.write(b"\xff\xd8\xff\xe0fake-jpeg")
+                img = f.name
+            return tools.cannaai_analyze({"image_path": img})
+        finally:
+            tools._http = _orig
+
+    _env = {"capApplied": True, "modelScore": 88, "cappedScore": 61}
+    # Maximal payload, flags nested late behind a 30k report blob.
+    _out = _analyze_with({"success": True, "analysis": {
+        "diagnosis": "big", "reportBlob": "x" * 30000,
+        "environmentCap": _env, "cannedSuspected": True},
+        "metadata": {"model": "m"}})
+    _parsed = json.loads(_out)
+    assert _parsed["environmentCap"] == _env, _parsed.get("environmentCap")
+    assert _parsed["cannedSuspected"] is True
+    assert len(_out) <= tools.MAX_TEXT, len(_out)
+    assert "_truncated" in _parsed
+    # Flags at top level only, many medium strings (no single huge one).
+    _out = _analyze_with({"success": True, "environmentCap": _env,
+        "cannedSuspected": True,
+        "analysis": {f"k{i}": "y" * 500 for i in range(60)}})
+    _parsed = json.loads(_out)
+    assert _parsed["environmentCap"] == _env and _parsed["cannedSuspected"] is True
+    assert len(_out) <= tools.MAX_TEXT, len(_out)
+    # Flags absent entirely: keys still always appear (scan defaults).
+    _out = _analyze_with({"success": True, "analysis": {"diagnosis": "ok"}})
+    _parsed = json.loads(_out)
+    assert _parsed["environmentCap"] == {} and _parsed["cannedSuspected"] is False
+    assert _parsed["analysis"]["diagnosis"] == "ok"
+    # Gigantic environmentCap value: last-resort shrink, key survives.
+    _out = _analyze_with({"success": True, "cannedSuspected": True,
+        "environmentCap": {"capApplied": True, "blob": "z" * 50000},
+        "analysis": {"diagnosis": "ok"}})
+    _parsed = json.loads(_out)
+    assert "environmentCap" in _parsed and _parsed["cannedSuspected"] is True
+    assert len(_out) <= tools.MAX_TEXT, len(_out)
+    print("analyze honesty-flag survival OK")
 
     # Defaults must be generic — no site-specific values in the repo copy.
     _saved = {k: os.environ.pop(k) for k in ("CANNAAI_URL", "CANNAI_URL") if k in os.environ}
