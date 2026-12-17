@@ -242,6 +242,15 @@ function typeLabel(type) {
   return value.replace(/[_-]+/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
 }
 
+// Every route answers {success:false, error, code, hint, retryable} flat, but a
+// route that raises HTTPException (the write guard, a 403) arrives as
+// {detail: {...}} instead. Read both so the message is never "unknown error".
+function errText(res, fallback) {
+  if (!res) return fallback;
+  const body = (res.detail && typeof res.detail === 'object') ? res.detail : res;
+  return body.error || body.message || (typeof res.detail === 'string' ? res.detail : '') || fallback;
+}
+
 function isMuted(alert, mutedTypes) {
   return Array.isArray(mutedTypes) && mutedTypes.includes(alert.type);
 }
@@ -383,6 +392,11 @@ function StatusChip({ ctx, mounted }) {
     return () => { clearInterval(timer); off(); offChip(); };
   }, [load]);
 
+  // Read once per snapshot instead of on every host re-render. The hook MUST sit
+  // above the `if (!data) return null` below: a hook after an early return runs on
+  // the second render but not the first, which is React error #310 ("rendered more
+  // hooks than during the previous render") and crashed the status bar chip.
+  const prefs = useMemo(() => loadPrefs(), [data]);
   if (!data) return null;
   const today = data.today || {};
   const sensors = Array.isArray(data.sensors) ? data.sensors : [];
@@ -390,8 +404,6 @@ function StatusChip({ ctx, mounted }) {
   const climate = today.climate || {};
   const temp = typeof climate.temperature === 'number' ? climate.temperature : primary.temperature;
   const humidity = typeof climate.humidity === 'number' ? climate.humidity : primary.humidity;
-  // Read once per snapshot instead of on every host re-render.
-  const prefs = useMemo(() => loadPrefs(), [data]);
   const muted = prefs.mutedAlertTypes || [];
   const alerts = Array.isArray(data.alerts) ? data.alerts : [];
   const open = alerts.filter((a) => !a.acknowledged);
@@ -1040,8 +1052,8 @@ function ConnectionEditor({ ctx }) {
           setNotice({ kind: 'bad', text: 'Saved ' + conn.cannaiUrl + ', but it did not answer' + (probe && probe.error ? ': ' + probe.error : '') + ' — check the address and that CannaAI is running there.' });
         }
       } else {
-        setNotice({ kind: 'bad', text: ((res && res.error) || 'Could not save the address')
-          + (res && res.hint ? ' — ' + res.hint : '') });
+        setNotice({ kind: 'bad', text: errText(res, 'Could not save the address')
+          + ((res && (res.hint || (res.detail && res.detail.hint))) ? ' — ' + (res.hint || res.detail.hint) : '') });
       }
     } catch (err) {
       setNotice({ kind: 'bad', text: err && err.message ? err.message : 'Could not save the address' });
@@ -1132,7 +1144,7 @@ function DiagnosticsPanel({ ctx }) {
     try {
       const res = await ctx.rest('/diagnostics', { timeoutMs: 15000 });
       if (!alive.current) return;
-      if (!res || res.success === false) throw new Error((res && res.error) || 'diagnostics failed');
+      if (!res || res.success === false) throw new Error(errText(res, 'diagnostics failed'));
       setData(res);
     } catch (e) {
       if (alive.current) setErr(e && e.message ? e.message : 'diagnostics failed');
@@ -1331,6 +1343,9 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
     : alerts;
   let visibleAlerts = viewPool;
   if (alertView === 'open') visibleAlerts = visibleAlerts.filter((a) => !isMuted(a, mutedTypes));
+  // The 'All' tab honours the "Acknowledged alerts" option (the Acked tab is the
+  // explicit way to see them either way).
+  if (alertView === 'all' && !prefs.showAcknowledged) visibleAlerts = visibleAlerts.filter((a) => !a.acknowledged);
   if (criticalOnly) visibleAlerts = visibleAlerts.filter((a) => isCriticalSeverity(a.severity));
   const capped = expanded ? visibleAlerts : visibleAlerts.slice(0, prefs.alertsLimit);
 
@@ -1524,7 +1539,8 @@ function Overview({ data, prefs, webUrl, clearing, busy, notice, onClear, onAck,
     jsx(WebLinks, { webUrl }),
 
     Array.isArray(data.errors) && data.errors.length
-      ? jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Partial data: ' + data.errors.join('; ') })
+      ? jsx('p', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Partial data: ' + data.errors.join('; ')
+          + (Array.isArray(data.errorHints) && data.errorHints.length ? ' — ' + data.errorHints[0] : '') })
       : null,
   ] });
 }
@@ -1894,6 +1910,8 @@ function HealthReportsTab({ data, webUrl, prefs, update, scanState, onStartScan 
 
 function Page({ ctx, mounted }) {
   const [state, setState] = useState({ data: null, error: null, loading: true });
+  // Last time the /events socket delivered: read by the fallback REST timers.
+  const socketSeenRef = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(null);
@@ -1991,7 +2009,7 @@ function Page({ ctx, mounted }) {
       const res = await ctx.rest('/ai/models', { method: 'POST', body: updates, timeoutMs: 20000 });
       if (!mounted()) return;
       if (!res || res.success === false) {
-        const msg = (res && res.error) || 'Model update failed';
+        const msg = errText(res, 'Model update failed');
         setModelState((s) => ({ ...s, saving: false, error: msg }));
         setNotice('Model switch failed: ' + msg);
         return;
@@ -2215,12 +2233,12 @@ function Page({ ctx, mounted }) {
         // A scan someone else started: show it, but do not claim ownership —
         // this pane must not submit its report to the chat as its own.
         setScanState((s) => ({ ...s, starting: false, error: null, data: { success: true, status: 'running', scanning: true, jobId: res.jobId, plantName: '', camera: args.camera || 'main', progress: 'Another scan is already running.' } }));
-        setNotice('A scan is already running — showing its progress. Start a new one when it finishes.');
+        setNotice(res.hint || 'A scan is already running — showing its progress. Start a new one when it finishes.');
         void pollScan();
         return;
       }
       if (!res || res.success === false) {
-        const msg = (res && res.error) || 'could not start scan';
+        const msg = errText(res, 'could not start scan');
         setScanState((s) => ({ ...s, starting: false, error: msg }));
         setNotice('Scan failed to start: ' + msg);
         return;
@@ -2287,10 +2305,9 @@ function Page({ ctx, mounted }) {
   }, [pollScan, scanRunning]);
 
   // Push channel: the plugin's /events WebSocket sends an overview snapshot and
-  // scan-state changes as they happen. The timers below stay as a safety net and
-  // skip their tick while the socket is delivering, so a quiet socket (no host
-  // support, refused upgrade, dropped connection) degrades to the old polling.
-  const socketSeenRef = useRef(0);
+  // scan-state changes as they happen. socketSeenRef (declared with the state
+  // hooks above) lets the REST timers skip their tick while the socket delivers,
+  // so a quiet socket degrades to the old polling.
   useEffect(() => {
     if (!ctx || typeof ctx.socket !== 'function') return undefined;
     let dispose = null;
@@ -2325,7 +2342,7 @@ function Page({ ctx, mounted }) {
       const res = await ctx.rest('/alerts/clear', { method: 'POST', body: { scope }, timeoutMs: 20000 });
       if (!mounted()) return;
       if (res && res.success === false) {
-        setNotice('Clear failed: ' + (res.error || 'unknown error'));
+        setNotice('Clear failed: ' + errText(res, 'unknown error'));
       } else {
         const n = res && typeof res.deleted === 'number' ? res.deleted : 0;
         setNotice('Cleared ' + n + ' alert' + (n === 1 ? '' : 's') + '.');
@@ -2347,7 +2364,7 @@ function Page({ ctx, mounted }) {
       const res = await ctx.rest(path, { method: (options && options.method) || 'POST', body: options && options.body, timeoutMs: 20000 });
       if (!mounted()) return res;
       if (res && res.success === false) {
-        setNotice(((options && options.failPrefix) || 'Action failed') + ': ' + (res.error || 'unknown error'));
+        setNotice(((options && options.failPrefix) || 'Action failed') + ': ' + errText(res, 'unknown error'));
         return res;
       }
       if (okMessage) setNotice(typeof okMessage === 'function' ? okMessage(res) : okMessage);
@@ -2558,7 +2575,8 @@ function Page({ ctx, mounted }) {
           children: [
             'Showing cached snapshot from ' + (fmtWhen(data.fetchedAt) || 'earlier'),
             data.staleReason ? ' · ' + data.staleReason : '',
-            unreachable ? ' · CannaAI did not answer the last refresh' : '',
+            unreachable ? ' · CannaAI did not answer the last refresh'
+              + (Array.isArray(data.errorHints) && data.errorHints.length ? ' — ' + data.errorHints[0] : '') : '',
           ],
         }) : null,
       ],
@@ -2781,7 +2799,7 @@ export default {
                 host.notify({ kind: 'success', message: 'Cleared ' + n + ' open CannaAI alert' + (n === 1 ? '' : 's') + '.' });
                 emitChanged();
               } else {
-                host.notify({ kind: 'error', message: 'Could not clear alerts: ' + ((res && res.error) || 'unknown error') });
+                host.notify({ kind: 'error', message: 'Could not clear alerts: ' + errText(res, 'unknown error') });
               }
             } catch (err) {
               host.notify({ kind: 'error', message: 'Could not clear alerts: ' + (err && err.message ? err.message : 'request failed') });

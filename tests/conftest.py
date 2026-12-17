@@ -55,6 +55,9 @@ def _isolate_plugin_state(api, tmp_path_factory, monkeypatch):
     state = tmp_path_factory.mktemp("plugin-state")
     monkeypatch.setattr(api.core, "_DISK_CACHE_PATH", state / "last-snapshot.json")
     monkeypatch.setattr(api.routes_scan, "_SCAN_STATE_PATH", state / "latest-scan-job.json")
+    # ...and the rotating log: the handler opens its file on first emit, so
+    # pinning the path here keeps test lines out of the live plugin log.
+    monkeypatch.setattr(api.core, "_LOG_PATH", state / "plugin.log")
     yield
 
 # --------------------------------------------------------------------------- routes

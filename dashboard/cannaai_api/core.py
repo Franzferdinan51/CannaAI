@@ -6,6 +6,7 @@ assembles the routes is dashboard/plugin_api.py."""
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import tempfile
@@ -40,23 +41,57 @@ _LOG_MAX_BYTES = 512 * 1024
 _LOG_BACKUPS = 2
 
 
-def _setup_logging():
-    import logging
-    from logging.handlers import RotatingFileHandler
+class _DeferredFileHandler(logging.Handler):
+    """Rotating file handler that opens its file on first emit.
 
+    The path has to be read when the first line is written, not at import: the
+    module is imported once per process, so a handler bound at import time keeps
+    writing to whatever _LOG_PATH was then (this leaked test stubs into the live
+    ~/.hermes/cache/cannaai-system-plugin.log before). It also keeps a read-only
+    home from breaking the plugin — the failure is swallowed per emit.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        self._inner = None
+        self._failed = False
+
+    def _open(self):
+        from logging.handlers import RotatingFileHandler
+
+        try:
+            _LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            inner = RotatingFileHandler(str(_LOG_PATH), maxBytes=_LOG_MAX_BYTES, backupCount=_LOG_BACKUPS)
+            inner.setFormatter(self.formatter)
+            self._inner = inner
+        except Exception:  # noqa: BLE001 - a read-only home must not break the plugin
+            self._failed = True
+
+    def emit(self, record):
+        try:
+            if self._inner is None and not self._failed:
+                self._open()
+            if self._inner is not None:
+                self._inner.emit(record)
+        except Exception:  # noqa: BLE001 - logging never breaks a request
+            self._failed = True
+
+    def close(self):
+        try:
+            if self._inner is not None:
+                self._inner.close()
+        finally:
+            super().close()
+
+
+def _setup_logging():
     logger = logging.getLogger("hermes.cannaai_system")
     if getattr(logger, "_cannaai_configured", False):
         return logger
     logger.setLevel(logging.INFO)
     logger.propagate = False
-    handler = None
-    try:
-        _LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        handler = RotatingFileHandler(str(_LOG_PATH), maxBytes=_LOG_MAX_BYTES, backupCount=_LOG_BACKUPS)
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    except Exception:  # noqa: BLE001 - a read-only home must not break the plugin
-        handler = logging.NullHandler()
-    logger.addHandler(handler)
+    logger.addHandler(_DeferredFileHandler())
     logger._cannaai_configured = True  # type: ignore[attr-defined]
     return logger
 
@@ -142,7 +177,13 @@ def _plaintext_token_allowed(url: str) -> bool:
     except Exception:  # noqa: BLE001
         return False
     names = {part.strip() for part in allowed.split(",") if part.strip()}
-    return netloc in names or host in names
+    for name in names:
+        if ":" in name:  # "host:port" — that exact origin only
+            if name == netloc:
+                return True
+        elif name == host:  # bare hostname — any port on that host
+            return True
+    return False
 
 
 def _auth_headers(url: str = "") -> dict:
@@ -166,10 +207,22 @@ def _auth_headers(url: str = "") -> dict:
     return {}
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: urllib re-sends the request headers to the new host, so a
+    redirect from CannaAI would hand the API token to whatever answered."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _opener():
+    return urllib.request.build_opener(_NoRedirect())
+
+
 def _get_json(path: str, timeout: float = _HTTP_TIMEOUT_S):
     url = _cannai_url() + path
     req = urllib.request.Request(url, headers={"Accept": "application/json", **_auth_headers(url)})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _opener().open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
@@ -180,7 +233,7 @@ def _send_json(method: str, path: str, body: dict | None = None, timeout: float 
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _opener().open(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", "replace")
         try:
             return json.loads(raw) if raw.strip() else {}
@@ -249,6 +302,9 @@ def _write_private_json(path: Path, payload) -> None:
             pass
 
 __all__ = [
+    "_DeferredFileHandler",
+    "_opener",
+    "_NoRedirect",
     "_plaintext_token_allowed",
     "_api_token",
     "_TRUST_PLAINTEXT_ENV",

@@ -1,0 +1,9 @@
+{
+  "name": "cannaai-system-plugin-lint",
+  "private": true,
+  "description": "Lint-only package for the Hermes desktop pane (desktop/plugin.js). No build step: the host supplies React.",
+  "devDependencies": {
+    "eslint": "^9.39.0",
+    "eslint-plugin-react-hooks": "^7.0.1"
+  }
+}

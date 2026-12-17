@@ -73,13 +73,15 @@ def test_upload_body_sanitises_header_values(tools_mod, tmp_path, monkeypatch):
     photo.write_bytes(b"\xff\xd8fakejpeg")
     captured = {}
 
-    def fake_urlopen(req, timeout=0):
-        captured["url"] = req.full_url
-        captured["body"] = req.data
-        captured["headers"] = dict(req.header_items())
-        return _FakeResponse()
+    class FakeOpener:
+        def open(self, req, timeout=0):
+            captured["url"] = req.full_url
+            captured["body"] = req.data
+            captured["headers"] = dict(req.header_items())
+            return _FakeResponse()
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    # tools.py now goes through its own no-redirect opener, not urllib.request.urlopen.
+    monkeypatch.setattr(tools_mod, "_opener", lambda: FakeOpener())
     monkeypatch.setattr(tools_mod, "_cannai_url", lambda: "http://127.0.0.1:3000")
     monkeypatch.delenv("CANNAAI_API_TOKEN", raising=False)
 

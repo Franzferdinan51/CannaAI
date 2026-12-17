@@ -55,6 +55,7 @@ def _fetch_snapshot() -> dict:
     today_raw = results.get("today") if isinstance(results.get("today"), dict) else {}
     today_plants = ((today_raw.get("data") or {}).get("plants") if isinstance(today_raw.get("data"), dict) else None) or []
     plants = [_compact._compact_plant(p) for p in today_plants if isinstance(p, dict)] if today_plants else _compact._compact_plants(results.get("plants"))
+    codes = sorted({_errors.classify_text(e) for e in errors}) if errors else []
     return {
         "success": True,
         "url": _core._cannai_url(),
@@ -64,7 +65,8 @@ def _fetch_snapshot() -> dict:
         "healthEndpoint": health_ok,
         "stale": False,
         "errors": errors,
-        "errorCodes": sorted({_errors.classify_text(e) for e in errors}) if errors else [],
+        "errorCodes": codes,
+        "errorHints": _errors.hints_for(codes),
         "health": {
             "status": health.get("status"),
             "environment": health.get("environment"),
@@ -148,6 +150,8 @@ def _refresh_worker() -> None:
             previous_snapshot = _core._cache.get("data")
             _core._cache["data"] = data
             _core._cache["at"] = time.time()
+            _core._cache["failAt"] = 0.0
+            _core._cache["failBackoff"] = 0.0
         # Deltas are computed against the snapshot we just replaced (or, after a
         # restart, the one on disk) so 'health 85 (-4)' has a real baseline.
         if not isinstance(previous_snapshot, dict):
@@ -166,6 +170,7 @@ def _refresh_worker() -> None:
             previous = _core._cache.get("data")
         if not isinstance(previous, dict):
             previous = _core._load_disk_cache() or {}
+        codes = list(getattr(exc, "codes", None) or [_errors.classify_exception(exc)])
         fallback = {
             **previous,
             "success": True,
@@ -173,10 +178,15 @@ def _refresh_worker() -> None:
             "stale": True,
             "staleReason": str(exc)[:160],
             "errors": [f"snapshot: {str(exc)[:160]}"],
-            "errorCodes": list(getattr(exc, "codes", None) or [_errors.classify_exception(exc)]),
+            "errorCodes": codes,
+            "errorHints": _errors.hints_for(codes),
             "fetchedAt": previous.get("fetchedAt") or datetime.now(timezone.utc).isoformat(),
         }
         _core._log.warning("refresh failed url=%s error=%s", _core._cannai_url(), str(exc)[:300])
+        with _core._lock:
+            previous_backoff = float(_core._cache.get("failBackoff") or 0.0)
+            _core._cache["failAt"] = time.time()
+            _core._cache["failBackoff"] = min(60.0, (previous_backoff * 2) if previous_backoff else _core._CACHE_TTL_S)
         with _core._lock:
             if int(_core._cache.get("generation") or 0) == generation and _core._cache.get("data") is None:
                 _core._cache["data"] = fallback
@@ -187,8 +197,19 @@ def _refresh_worker() -> None:
 
 
 def _start_refresh() -> bool:
+    """Start a background refresh unless one is running or the last one just failed.
+
+    A failed refresh clears `refreshing` in milliseconds (a refused connection
+    fails fast), so without this the pane's 1.5 s event tick plus every open tab
+    turned a dead CannaAI into a ~6-10x request storm. Backoff doubles from the
+    cache TTL to 60 s and resets on the first successful refresh.
+    """
     with _core._lock:
         if _core._cache["refreshing"]:
+            return False
+        backoff = float(_core._cache.get("failBackoff") or 0.0)
+        failed_at = float(_core._cache.get("failAt") or 0.0)
+        if backoff and failed_at and (time.time() - failed_at) < backoff:
             return False
         _core._cache["refreshing"] = True
     threading.Thread(target=_refresh_worker, daemon=True, name="cannaai-overview-refresh").start()

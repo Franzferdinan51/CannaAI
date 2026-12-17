@@ -202,3 +202,71 @@ def test_snapshot_outage_keeps_the_real_codes(api, monkeypatch):
     api.snapshot._refresh_worker()
     codes = api.core._cache["data"].get("errorCodes")
     assert "CANNAAI_AUTH" in codes, codes
+
+
+def test_hints_for_dedupes_and_keeps_order(api):
+    hints = api.errors.hints_for(["CANNAAI_AUTH", "CANNAAI_AUTH", "CANNAAI_UNREACHABLE", "NOPE"])
+    assert len(hints) == 3 and hints[0] == api.errors.hint_for("CANNAAI_AUTH"), hints
+    assert hints[-1] == api.errors.hint_for("UNKNOWN")
+    assert api.errors.hints_for([]) == []
+    assert api.errors.hints_for(None) == []
+
+
+def test_snapshot_sends_a_hint_with_each_code(api, monkeypatch):
+    def fake_get(path, timeout=0):
+        if path == "/api/health":
+            raise OSError("Connection refused")
+        return {"success": True, "data": {"plants": []}}
+
+    monkeypatch.setattr(api.core, "_get_json", fake_get)
+    data = api.snapshot._fetch_snapshot()
+    assert data["errorCodes"] and data["errorHints"], data
+    assert data["errorHints"][0] == api.errors.hint_for(data["errorCodes"][0])
+    # The outage fallback carries them too.
+    monkeypatch.setattr(api.core, "_load_disk_cache", lambda: None)
+    monkeypatch.setattr(api.core, "_save_disk_cache", lambda d: None)
+    monkeypatch.setattr(api.snapshot, "_fetch_snapshot", lambda: {
+        "reachable": False, "today": {}, "plants": [], "alerts": [], "sensors": [],
+        "errors": ["health: HTTP 401 unauthorized"], "errorCodes": ["CANNAAI_AUTH"],
+    })
+    with api.core._lock:
+        api.core._cache.update({"data": None, "at": 0.0, "refreshing": False, "generation": 0, "syncing": False})
+    api.snapshot._refresh_worker()
+    stale = api.core._cache["data"]
+    assert stale["errorHints"] == [api.errors.hint_for("CANNAAI_AUTH")], stale
+
+
+def test_a_second_scan_request_says_it_is_already_running(api, monkeypatch):
+    monkeypatch.setattr(api.routes_scan, "_persist_scan_state", lambda state: None)
+    monkeypatch.setattr(api.routes_scan, "_load_scan_tools", lambda: type("T", (), {"cannaai_scan": staticmethod(lambda a: "{}")}))
+    monkeypatch.setattr(api.routes_scan, "_run_scan_job", lambda job, args: None)
+    monkeypatch.setattr(api.routes_scan, "_run_hermes_scan_job", lambda job, args: None)
+    api.routes_scan._scan_state.clear()
+    api.routes_scan._scan_state.update({"jobId": "j1", "status": "running", "scanning": True})
+    out = api.routes_scan.start_scan({"camera": "main"})
+    assert out["success"] is True and out["alreadyRunning"] is True, out
+    assert out["code"] == "SCAN_IN_PROGRESS" and out["hint"], out
+
+
+def test_no_code_is_defined_that_nothing_emits(api):
+    """A code with no producer is documentation that lies — PLUGIN_ROUTE_MISSING was one.
+
+    errors.py itself is where every code is *declared*, so its CODES table is
+    stripped before scanning: otherwise the dict keys satisfy the assertion and
+    the test proves nothing (it passed even with the producer removed).
+    """
+    import pathlib
+
+    root = pathlib.Path(api.__file__).resolve().parent
+    parts = []
+    for path in root.rglob("*.py"):
+        text = path.read_text()
+        if path.name == "errors.py":
+            start = text.index("CODES: dict")
+            end = text.index("\n}\n", start) + 3
+            text = text[:start] + text[end:]
+        parts.append(text)
+    sources = "\n".join(parts)
+    missing = [code for code in api.errors.CODES
+               if code != "UNKNOWN" and code not in sources]
+    assert missing == [], f"{missing} are in CODES but no module can emit them"

@@ -91,12 +91,9 @@ def _connection_state() -> dict:
     }
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects for the probe: a redirect would forward the configured
-    API token headers to whatever host answered (urllib re-sends them)."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
-        return None
+# One implementation for probe and data paths (core._NoRedirect): urllib re-sends
+# request headers to a redirect target, so the API token would follow it.
+_NoRedirect = _core._NoRedirect
 
 
 def _token_hint(url: str) -> str:
@@ -108,7 +105,7 @@ def _token_hint(url: str) -> str:
     """
     if url.startswith("https://") or url.startswith("http://127.0.0.1") or url.startswith("http://localhost") \
             or url.startswith("http://[::1]"):
-        return "set CANNAAI_API_TOKEN (or cannaai_api_token in local_config.json)."
+        return "set CANNAAI_API_TOKEN, or write the token to ~/.hermes/secrets/cannaai_api_token (0600)."
     return ("the API token is only sent over https:// or to 127.0.0.1 — this address is plain http, so raise "
             "the token check on CannaAI, expose it over https and use that URL, or (if you trust this network) "
             "set CANNAAI_TRUST_PLAINTEXT_TOKEN=1 and optionally CANNAAI_TRUST_PLAINTEXT_HOSTS=host:port.")

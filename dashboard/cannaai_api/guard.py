@@ -23,7 +23,18 @@ from fastapi import HTTPException, Request
 from . import errors as _errors
 
 _ALLOW_REMOTE_ENV = "CANNAAI_ALLOW_REMOTE_WRITES"
-_TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
+# Explicit networks, NOT ipaddress.is_private: on newer Pythons is_private also
+# covers TEST-NET (203.0.113.0/24), 198.18/15, 240/4 and 0.0.0.0/8, i.e. addresses
+# that are not this owner's network at all.
+_ALLOWED_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),   # Tailscale / CGNAT
+    ipaddress.ip_network("fc00::/7"),        # unique local
+    ipaddress.ip_network("fe80::/10"),       # link-local v6
+)
 
 
 def _remote_writes_allowed() -> bool:
@@ -31,18 +42,29 @@ def _remote_writes_allowed() -> bool:
 
 
 def _host_is_local_or_private(host: str) -> bool:
-    """No client info (in-process caller) counts as local."""
+    """True for loopback / RFC1918 / link-local / Tailscale peers.
+
+    Fails closed: an empty or unparsable peer is refused, like the host's own
+    boundary gate, because an empty peer can come from a proxy header. The
+    ASGI TestClient literal is the one exception — it never reaches a real
+    socket. An IPv4-mapped IPv6 peer (what every IPv4 client looks like to a
+    server started with `--host ::`) is unmapped first, so a tailnet write does
+    not silently 403 there.
+    """
     if not host:
+        return False
+    if host == "testclient":
         return True
-    if host in ("localhost", "testclient"):
+    if host == "localhost":
         return True
     try:
         addr = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
         return False
-    if addr.version == 4 and addr in _TAILSCALE:
+    addr = getattr(addr, "ipv4_mapped", None) or addr
+    if addr.is_loopback:
         return True
-    return bool(addr.is_loopback or addr.is_private or addr.is_link_local)
+    return any(addr.version == net.version and addr in net for net in _ALLOWED_NETS)
 
 
 def check_write(request: Request) -> None:

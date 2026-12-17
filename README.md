@@ -153,7 +153,17 @@ original photo directly.
 - **Write routes**: `/config`, `/alerts/*`, `/tasks*`, `/journal`, `/ai/models` and `/scan` only accept
   loopback, RFC1918, link-local and Tailscale (`100.64.0.0/10`) clients; anything else gets HTTP 403 with a
   `REMOTE_WRITE_BLOCKED` code. Override for an unusual deployment with `CANNAAI_ALLOW_REMOTE_WRITES=1`.
-- **Probe** never follows a redirect, so the token cannot be forwarded to whatever host answers.
+- **Redirects are refused** on the probe *and* on the data/write paths (`_NoRedirect` in
+  `dashboard/cannaai_api/core.py` and the same class in `tools.py`), because urllib re-sends the
+  request headers to a redirect target — a 302 would otherwise hand the token to whatever host answered.
+- **What the write guard is and is not**: it trusts the peer address, so it only helps when Hermes
+  terminates the connection itself. Behind a reverse proxy, `tailscale serve` or a tunnel every remote
+  client arrives as `127.0.0.1` and the guard passes it — that setup has to rely on the host's own
+  dashboard auth. The allow-set is explicit (loopback, RFC1918, link-local, Tailscale `100.64/10`,
+  `fc00::/7`, `fe80::/10`), not `ipaddress.is_private`, which on newer Pythons also covers TEST-NET.
+- A few reads do small bookkeeping: `/scan/status` reloads the scan state from disk and
+  `/overview` may start a refresh. Neither changes CannaAI, but they are the reason the guard is only
+  on the mutating routes.
 
 ### Live updates
 
