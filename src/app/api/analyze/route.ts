@@ -539,8 +539,13 @@ export async function POST(request: NextRequest) {
           const bottomName = mainFrame.filename.replace(/-spectron(\.[^.]+)$/i, '-spectron-bottom$1');
           const bottomFrame = await findTentFrameByFilename(bottomName);
           if (bottomFrame) {
-            const { buffer } = await readTentFrame(bottomFrame.filename);
-            secondaryImageSource = buffer.toString('base64');
+            const { buffer, contentType } = await readTentFrame(bottomFrame.filename);
+            // base64ToBuffer downstream requires a data URL (the uploaded
+            // underCanopyImage arrives as one; normalizeBase64ImageData
+            // produces the same shape for the main image). Raw base64 here
+            // threw "Invalid base64 data URL format" and the fallback
+            // silently dropped the second view (2026-12-19).
+            secondaryImageSource = `data:${contentType};base64,${buffer.toString('base64')}`;
             log.info('analyze.under_canopy_paired', { main: mainFrame.filename, bottom: bottomFrame.filename });
           }
         }
