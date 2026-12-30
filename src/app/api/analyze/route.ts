@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { normalizeBase64ImageData } from '@/lib/base64';
 // processImageForVisionModel is loaded dynamically to avoid sharp/heic-convert crashing on android-arm64 server
-import { executeAIWithFallback, detectAvailableProviders, getProviderConfig, AIProviderUnavailableError } from '@/lib/ai-provider-detection';
+import { executeAIWithFallback, getProviderConfig, AIProviderUnavailableError } from '@/lib/ai-provider-detection';
 import { executeWithLMStudio } from '@/lib/ai-provider-lmstudio';
 import { executeWithOpenClaw } from '@/lib/ai-provider-openclaw';
 import { executeWithHermes } from '@/lib/ai-provider-hermes';
@@ -32,6 +32,8 @@ import {
   resolveAnalyzeSecondaryImageSource,
   processAnalyzeSecondaryImage,
 } from '@/lib/analyze-image-pipeline';
+import { resolveAnalyzeProviderRouting } from '@/lib/analyze-provider-routing';
+import { buildAnalyzeErrorResponse } from '@/lib/analyze-error-response';
 
 /**
  * Provider routing:
@@ -462,51 +464,12 @@ export async function POST(request: NextRequest) {
       return addSecurityHeaders(cacheResp);
     }
 
-    // Enhanced AI provider detection with detailed logging
-    const providerDetection = await detectAvailableProviders({
-      lmStudioBaseUrl: effectiveBaseUrl,
-      lmStudioApiKey: effectiveApiKey,
-      fastLocal: true,
+    const { providerDetection, primaryProvider } = await resolveAnalyzeProviderRouting({
+      baseUrl: effectiveBaseUrl,
+      apiKey: effectiveApiKey,
+      hasImage: !!imageBase64ForAI,
+      log,
     });
-    const imageProviderOverride = imageBase64ForAI && process.env.CANNAAI_IMAGE_PROVIDER;
-    const detectedPrimary = providerDetection.primary;
-    const detectedPrimaryProvider = imageProviderOverride === 'openclaw'
-      ? { isAvailable: true, provider: 'openclaw', reason: 'Configured image provider: OpenClaw/MiniMax M3' }
-      : imageProviderOverride === 'hermes'
-        ? { isAvailable: true, provider: 'hermes', reason: 'Configured image provider: Hermes Agent' }
-      : detectedPrimary.provider === 'lmstudio'
-        ? { isAvailable: true, provider: 'lmstudio', reason: 'LM Studio is available' }
-        : detectedPrimary.provider === 'openclaw'
-          ? { isAvailable: true, provider: 'openclaw', reason: 'OpenClaw Gateway is running' }
-          : detectedPrimary.provider === 'hermes'
-            ? { isAvailable: true, provider: 'hermes', reason: 'Hermes Agent is available' }
-          : detectedPrimary.provider === 'openrouter'
-              ? { isAvailable: true, provider: 'openrouter', reason: 'OpenRouter is available' }
-              : detectedPrimary.provider === 'minimax'
-                ? { isAvailable: true, provider: 'minimax', reason: 'MiniMax API is available' }
-                : { isAvailable: false, provider: 'fallback', reason: 'No AI providers detected' };
-
-    // Image requests ignore the detection result entirely. Provider
-    // health detection flapped in production (a busy LM Studio lost its
-    // probe race) and silently rerouted a plant photo to an agent chat
-    // provider; with a photo attached, the route is the pinned LM Studio
-    // vision path, or the explicitly configured image provider when one
-    // is set. Detection remains in use for text-only requests and for
-    // the status metadata in the response.
-    const primaryProvider = imageBase64ForAI
-      && imageProviderOverride !== 'openclaw'
-      && imageProviderOverride !== 'hermes'
-      ? { isAvailable: true, provider: 'lmstudio', reason: 'Image analysis is pinned to LM Studio' }
-      : detectedPrimaryProvider;
-
-    log.info('analyze.provider_detected', { provider: primaryProvider.provider, reason: primaryProvider.reason });
-
-    const allProviderNames = (providerDetection.all ?? []).map((r: any) => r.provider);
-    const fallbackProviders = allProviderNames
-      .filter((name: string) => name !== primaryProvider.provider);
-    if (fallbackProviders.length > 0) {
-      log.info('analyze.fallback_providers_available', { fallbackProviders });
-    }
 
     let analysisResult;
     let fallbackUsed = false;
@@ -1089,76 +1052,6 @@ export async function POST(request: NextRequest) {
       error: error instanceof Error ? error.message : 'Unknown error',
     });
 
-    // Enhanced error classification and response
-    let statusCode = 500;
-    let errorMessage = 'Failed to analyze plant data';
-    let errorType = 'internal_error';
-    let userFriendlyMessage = 'We encountered an error while analyzing your plant. Please try again.';
-
-    if (error instanceof Error) {
-      // Specific error handling with user-friendly messages
-      if (error.message.includes('timeout') || error.message.includes('TIMEOUT')) {
-        statusCode = 504;
-        errorMessage = 'Analysis service timeout';
-        errorType = 'timeout_error';
-        userFriendlyMessage = 'The analysis took too long to complete. Please try again with a smaller image or simpler description.';
-      } else if (error.message.includes('LM Studio') || error.message.includes('Open Router') || error.message.includes('AI provider')) {
-        statusCode = 503;
-        errorMessage = 'AI analysis services unavailable';
-        errorType = 'service_unavailable';
-        userFriendlyMessage = 'AI analysis services are currently experiencing issues. Please try again in a few minutes or use our expert rule-based analysis.';
-      } else if (error.message.includes('validation') || error.message.includes('Invalid request')) {
-        statusCode = 400;
-        errorMessage = 'Invalid request format';
-        errorType = 'validation_error';
-        userFriendlyMessage = 'Please check your input data and try again. Make sure all required fields are filled correctly.';
-      } else if (error.message.includes('rate limit') || error.message.includes('429')) {
-        statusCode = 429;
-        errorMessage = 'Rate limit exceeded';
-        errorType = 'rate_limit_error';
-        userFriendlyMessage = 'You\'ve made too many requests. Please wait a few minutes before trying again.';
-      } else if (error.message.includes('image') || error.message.includes('file size')) {
-        statusCode = 413;
-        errorMessage = 'Image processing error';
-        errorType = 'image_error';
-        userFriendlyMessage = 'There was an issue processing your image. Please try a smaller image or check the file format.';
-      } else if (error.message.includes('network') || error.message.includes('connection')) {
-        statusCode = 503;
-        errorMessage = 'Network connectivity issue';
-        errorType = 'network_error';
-        userFriendlyMessage = 'We\'re having trouble connecting to our analysis services. Please check your connection and try again.';
-      }
-    }
-
-    // Create enhanced error response with debugging information
-    const errorResponse = NextResponse.json({
-      success: false,
-      error: {
-        type: errorType,
-        message: errorMessage,
-        userMessage: userFriendlyMessage,
-        details: process.env.NODE_ENV === 'development' ? error?.message : undefined,
-        timestamp: new Date().toISOString(),
-        requestId: crypto.randomUUID().substring(0, 8)
-      },
-      alternatives: {
-        textOnlyAnalysis: false,
-        retryRecommendations: [
-          'Check your internet connection',
-          'Verify AI provider is configured in Settings',
-          'Try a smaller image file',
-          'Simplify your symptom description',
-          'Wait a few minutes and try again'
-        ],
-        setupRequired: true
-      },
-      support: {
-        helpText: 'If this problem persists, please contact support with the error details above.',
-        canRetry: ['validation_error', 'timeout_error', 'network_error'].includes(errorType)
-      }
-    }, { status: statusCode });
-
-    // Add security headers to error response as well
-    return addSecurityHeaders(errorResponse);
+    return buildAnalyzeErrorResponse(error);
   }
 }
