@@ -8,7 +8,6 @@ import { executeWithHermes } from '@/lib/ai-provider-hermes';
 import { executeWithMiniMax } from '@/lib/ai-provider-minimax';
 import { normalizePlantAnalysisResult } from '@/lib/plant-analysis-report-v2';
 import { JSON_ONLY_RETRY_SUFFIX } from '@/lib/analysis-retry';
-import { flattenRecommendations, landAnalysisOnPlant } from '@/lib/analysis-landing';
 import { generateAnalysisPromptV2 } from '@/lib/analysis-prompt-v2';
 import { enrichReport, mergeEnrichmentWithAnalysis, validateEnrichedReport } from '@/lib/report-enrichment';
 import { getAnalyzeCache } from '@/lib/analyze-cache';
@@ -22,7 +21,6 @@ import {
   isStaticExport,
   RATE_LIMIT_WINDOW,
   MAX_REQUESTS_PER_WINDOW,
-  withAnalysisDatabaseTimeout,
   AnalysisRequestSchema,
   addSecurityHeaders,
   checkRateLimit,
@@ -34,6 +32,8 @@ import {
 } from '@/lib/analyze-image-pipeline';
 import { resolveAnalyzeProviderRouting } from '@/lib/analyze-provider-routing';
 import { buildAnalyzeErrorResponse } from '@/lib/analyze-error-response';
+import { applyAnalyzePostProcessing } from '@/lib/analyze-post-processing';
+import { persistAndLandAnalyzeResult } from '@/lib/analyze-persistence';
 
 /**
  * Provider routing:
@@ -48,10 +48,8 @@ import { buildAnalyzeErrorResponse } from '@/lib/analyze-error-response';
  *   explicitly lifted).
  */
 import crypto from 'crypto';
-import { prisma } from '@/lib/prisma';
 import { getPersistedLMStudioSettings } from '@/lib/lmstudio-settings';
 import { getPersistedJobModels, resolveAgentModel, resolveAnalyzeChatModel, resolveAnalyzeVisionModel } from '@/lib/job-models';
-import { assessEnvironment, applyEnvironmentCap, detectCannedResult } from '@/lib/environment-cap';
 
 
 // Export configuration for dual-mode compatibility
@@ -800,72 +798,14 @@ export async function POST(request: NextRequest) {
       throw error; // Re-throw to be handled by outer catch block
     }
 
-    // DETERMINISTIC ENVIRONMENT CAP (2026-12-15): whether the tent climate
-    // sits inside the stage band is arithmetic, not a model opinion. The
-    // pinned vision model called 43.5% RH / VPD 1.67 "within optimal" on an
-    // early-flower run and scored it 92; the cap in environment-cap.ts now
-    // recomputes the environment from the actual readings and caps the
-    // headline score accordingly. The model's own score and prose are
-    // preserved on the result (environmentCap.modelScore) — the correction
-    // is additive, never a silent rewrite.
-    try {
-      const humidityValue = typeof humidity === 'string' ? parseFloat(humidity) : humidity;
-      const temperatureF = temperatureCelsius !== undefined
-        ? (temperatureCelsius * 9) / 5 + 32
-        : undefined;
-      const assessment = assessEnvironment(
-        {
-          temperatureF,
-          humidity: typeof humidityValue === 'number' && !isNaN(humidityValue) ? humidityValue : undefined,
-          vpd: typeof vpd === 'number' && !isNaN(vpd) ? vpd : undefined,
-        },
-        growthStage,
-      );
-      analysisResult = applyEnvironmentCap(analysisResult as any, assessment);
-      if (assessment.outOfBand) {
-        log.info('analyze.environment_cap', {
-          stage: assessment.stage,
-          penalty: assessment.penalty,
-          scoreCap: assessment.scoreCap,
-          modelScore: (analysisResult as any)?.environmentCap?.modelScore,
-          finalScore: (analysisResult as any)?.healthScore,
-        });
-      }
-    } catch (capError) {
-      log.warn('analyze.environment_cap_failed', { error: capError instanceof Error ? capError.message : 'unknown' });
-    }
+    analysisResult = await applyAnalyzePostProcessing(analysisResult, {
+      humidity,
+      temperatureCelsius,
+      vpd,
+      growthStage,
+      log,
+    });
 
-    // CANNED-RESULT FLAG (2026-12-15): 25 of the last 30 stored analyses
-    // were healthScore 92 with byte-identical diagnosis text — a verdict
-    // that never changes is not a measurement. When this result's model
-    // score AND diagnosis match the previous 3 stored analyses, mark it
-    // cannedSuspected on the result (and in the response metadata) instead
-    // of presenting it as a fresh reading. The model's output is stored
-    // exactly as returned; the flag rides alongside it.
-    try {
-      const previousRows = await withAnalysisDatabaseTimeout(
-        prisma.plantAnalysis.findMany({
-          orderBy: { createdAt: 'desc' },
-          take: 3,
-          select: { result: true },
-        }),
-      );
-      const canned = detectCannedResult(
-        analysisResult as any,
-        previousRows.map((row) => row.result),
-      );
-      (analysisResult as any).cannedSuspected = canned.cannedSuspected;
-      (analysisResult as any).cannedCheck = canned;
-      if (canned.cannedSuspected) {
-        log.warn('analyze.canned_suspected', {
-          identicalStreak: canned.identicalStreak,
-          healthScore: (analysisResult as any)?.healthScore,
-          diagnosis: (analysisResult as any)?.diagnosis,
-        });
-      }
-    } catch (cannedError) {
-      log.warn('analyze.canned_check_failed', { error: cannedError instanceof Error ? cannedError.message : 'unknown' });
-    }
 
     // Create comprehensive success response with enhanced metadata
     const response = NextResponse.json({
@@ -936,85 +876,23 @@ export async function POST(request: NextRequest) {
       }
     });
 
-    // Persist analysis result for history/plant linkage (best-effort)
-    let savedAnalysisId: string | undefined;
-    try {
-      const savedAnalysis = await withAnalysisDatabaseTimeout(
-        prisma.plantAnalysis.create({
-          data: {
-            plantId: body.plantId,
-            request: {
-              strain,
-              leafSymptoms,
-              phLevel,
-              temperature,
-              humidity,
-              medium,
-              growthStage,
-              pestDiseaseFocus,
-              urgency,
-              additionalNotes,
-              temperatureUnit,
-              model: resolvedLMStudioModel,
-              baseUrl: effectiveBaseUrl,
-              observationScope,
-              expectedPlantCount,
-              imageViews: secondaryImageBase64ForAI ? ['main', 'bottom'] : (imageBase64ForAI ? ['main'] : []),
-              imageFilename: imageFilename || undefined
-            },
-            result: analysisResult,
-            provider: usedProvider,
-            imageInfo: processedImageInfo
-          }
-        }),
-      );
-      savedAnalysisId = savedAnalysis?.id;
-    } catch (persistError) {
-      log.warn('analyze.persist_failed', { error: persistError instanceof Error ? persistError.message : 'unknown' });
-    }
+    await persistAndLandAnalyzeResult({
+      plantId: body.plantId,
+      requestFields: {
+        strain, leafSymptoms, phLevel, temperature, humidity, medium, growthStage,
+        pestDiseaseFocus, urgency, additionalNotes, temperatureUnit,
+        observationScope, expectedPlantCount, imageFilename,
+      },
+      resolvedLMStudioModel,
+      effectiveBaseUrl,
+      hasImage: !!imageBase64ForAI,
+      hasSecondaryImage: !!secondaryImageBase64ForAI,
+      analysisResult,
+      usedProvider,
+      processedImageInfo,
+      log,
+    });
 
-    // When the analysis names a real plant, land the result on the plant
-    // itself (health analytics row, analysis history entry, Plant.health)
-    // so the plants UI reflects it. Report-v2 carries confidence on the
-    // 0-100 scale; the landing stores it on the 0-1 scale. Guarded
-    // internally: a landing failure never fails this analysis.
-    if (body.plantId) {
-      const detectedIssues = Array.isArray(analysisResult?.detectedIssues)
-        ? analysisResult.detectedIssues
-        : [];
-      const flatRecommendations = flattenRecommendations(analysisResult?.recommendations);
-      const confidence01 = typeof analysisResult?.confidence === 'number'
-        ? analysisResult.confidence / 100
-        : undefined;
-      await landAnalysisOnPlant({
-        plantId: body.plantId,
-        analysisId: savedAnalysisId,
-        analysisType: 'manual_comprehensive',
-        source: 'api_analyze',
-        provider: usedProvider,
-        diagnosis: typeof analysisResult?.diagnosis === 'string' ? analysisResult.diagnosis : undefined,
-        healthScore: typeof analysisResult?.healthScore === 'number' ? analysisResult.healthScore : undefined,
-        confidence: confidence01,
-        urgency: typeof analysisResult?.urgency === 'string' ? analysisResult.urgency : undefined,
-        issues: detectedIssues,
-        recommendations: flatRecommendations,
-        historyData: {
-          diagnosis: analysisResult?.diagnosis,
-          confidence: confidence01,
-          recommendations: flatRecommendations,
-          urgency: analysisResult?.urgency,
-          potentialIssues: detectedIssues
-            .map((issue: any) => issue?.name)
-            .filter((name: unknown): name is string => typeof name === 'string'),
-          suggestedActions: Array.isArray(analysisResult?.priorityActions)
-            ? analysisResult.priorityActions
-            : undefined,
-          nextSteps: Array.isArray(analysisResult?.uncertainties)
-            ? analysisResult.uncertainties
-            : undefined,
-        },
-      });
-    }
 
     // Add enhanced security headers to response
     addSecurityHeaders(response);
