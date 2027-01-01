@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { normalizeBase64ImageData } from '@/lib/base64';
 // processImageForVisionModel is loaded dynamically to avoid sharp/heic-convert crashing on android-arm64 server
 import { executeAIWithFallback, getProviderConfig, AIProviderUnavailableError } from '@/lib/ai-provider-detection';
 import { executeWithLMStudio } from '@/lib/ai-provider-lmstudio';
@@ -21,7 +20,6 @@ import {
   isStaticExport,
   RATE_LIMIT_WINDOW,
   MAX_REQUESTS_PER_WINDOW,
-  AnalysisRequestSchema,
   addSecurityHeaders,
   checkRateLimit,
 } from '@/lib/analyze-route-helpers';
@@ -34,6 +32,9 @@ import { resolveAnalyzeProviderRouting } from '@/lib/analyze-provider-routing';
 import { buildAnalyzeErrorResponse } from '@/lib/analyze-error-response';
 import { applyAnalyzePostProcessing } from '@/lib/analyze-post-processing';
 import { persistAndLandAnalyzeResult } from '@/lib/analyze-persistence';
+import { parseAnalyzeRequest } from '@/lib/analyze-request-parsing';
+import { buildAnalyzeSuccessResponse } from '@/lib/analyze-success-response';
+import { handleAnalyzeGet } from '@/lib/analyze-get-response';
 
 /**
  * Provider routing:
@@ -59,42 +60,7 @@ export const runtime = 'nodejs';
 
 
 export async function GET(request: NextRequest) {
-  // For static export, provide client-side compatibility response
-  if (isStaticExport) {
-    return NextResponse.json({
-      success: false,
-      message: 'AI analysis is handled client-side in static export mode. Please configure your AI provider using the AI Config button.',
-      clientSide: true,
-      buildMode: 'static'
-    });
-  }
-
-  // Full server-side functionality for local development
-  try {
-    return NextResponse.json({
-      success: true,
-      message: 'Plant analysis service is running (server mode)',
-      buildMode: 'server',
-      supportedFeatures: {
-        aiAnalysis: true,
-        purpleDetection: true,
-        imageProcessing: true,
-        multiProviderSupport: true,
-        realTimeProcessing: true,
-        requiresAIProvider: true
-      }
-    });
-  } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : 'Failed to initialize analysis service',
-        buildMode: 'server',
-        timestamp: new Date().toISOString()
-      },
-      { status: 500 }
-    );
-  }
+  return handleAnalyzeGet();
 }
 
 export async function POST(request: NextRequest) {
@@ -146,78 +112,11 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    // Enhanced validation with comprehensive schema
-    let body;
-    let rawBody: any = {};
-    try {
-      rawBody = await request.json();
-
-      // Accept the documented `image` alias and normalize it to the UI field
-      // before Zod parsing, otherwise unknown keys are stripped silently.
-      if (!rawBody.plantImage && rawBody.image) {
-        rawBody.plantImage = rawBody.image;
-      }
-
-      // Camera agents commonly send raw base64 while the browser sends a data
-      // URL. Normalize both forms before validation so vision is not silently
-      // downgraded to text-only analysis. Preserve valid non-image data URLs
-      // too: Android/agent capture pipelines may use application/octet-stream
-      // while still carrying a decodable image payload.
-      if (rawBody.plantImage) {
-        rawBody.plantImage = normalizeBase64ImageData(rawBody.plantImage);
-      }
-      if (rawBody.underCanopyImage) {
-        rawBody.underCanopyImage = normalizeBase64ImageData(rawBody.underCanopyImage);
-      }
-
-      body = AnalysisRequestSchema.parse(rawBody);
-    } catch (validationError) {
-      log.error('analyze.validation_failed', { error: validationError instanceof Error ? validationError.message : 'unknown' });
-      log.error('analyze.validation_request_summary', {
-        fields: Object.keys(rawBody),
-        hasImage: Boolean(rawBody.plantImage),
-        imageBytes: typeof rawBody.plantImage === 'string' ? rawBody.plantImage.length : 0,
-      });
-
-      // Enhanced error details for debugging
-      let errorMessage = 'Invalid request format';
-      let validationDetails = 'Validation error';
-
-      if (validationError instanceof Error) {
-        validationDetails = validationError.message;
-
-        // Specific validation error handling for better debugging
-        if (validationError.message.includes('phLevel')) {
-          errorMessage = 'Invalid pH level format';
-        } else if (validationError.message.includes('temperature')) {
-          errorMessage = 'Invalid temperature format';
-        } else if (validationError.message.includes('humidity')) {
-          errorMessage = 'Invalid humidity format';
-        } else if (validationError.message.includes('strain')) {
-          errorMessage = 'Strain is required';
-        } else if (validationError.message.includes('leafSymptoms')) {
-          errorMessage = 'Symptoms description is required';
-        }
-      }
-
-      const response = NextResponse.json({
-        success: false,
-        error: errorMessage,
-        details: validationDetails,
-        debugData: process.env.NODE_ENV === 'development' ? {
-          receivedFields: Object.keys(rawBody),
-          sampleData: {
-            strain: rawBody.strain,
-            leafSymptoms: rawBody.leafSymptoms?.substring(0, 50) + '...',
-            phLevel: rawBody.phLevel,
-            temperature: rawBody.temperature,
-            humidity: rawBody.humidity
-          }
-        } : undefined,
-        timestamp: new Date().toISOString()
-      }, { status: 400 });
-      return addSecurityHeaders(response);
+    const parsedRequest = await parseAnalyzeRequest(request, log);
+    if (parsedRequest instanceof NextResponse) {
+      return parsedRequest;
     }
+    const body = parsedRequest;
     const {
       strain,
       leafSymptoms,
@@ -807,73 +706,19 @@ export async function POST(request: NextRequest) {
     });
 
 
-    // Create comprehensive success response with enhanced metadata
-    const response = NextResponse.json({
-      success: true,
+    const response = buildAnalyzeSuccessResponse({
       mode,
-      analysis: analysisResult,
-      // Present in `auto` mode: the stage-1 triage that focused the analysis.
-      triage: triage ?? undefined,
-      imageInfo: processedImageInfo,
-      metadata: {
-        analysisId: crypto.randomUUID(),
-        processingTime,
-        timestamp: new Date().toISOString(),
-        model: resolvedLMStudioModel || (analysisResult as any)?.analysisMetadata?.model || null,
-        visionUsed: !!imageBase64ForAI,
-        imageViews: secondaryImageBase64ForAI ? ['main', 'bottom'] : (imageBase64ForAI ? ['main'] : []),
-        cannedSuspected: (analysisResult as any)?.cannedSuspected ?? false,
-        environmentCap: (analysisResult as any)?.environmentCap ?? null,
-        version: '4.0.0-Enhanced-Comprehensive',
-        contract: {
-          id: 'cannaai.analysis.agent.v1',
-          version: '1.0.0',
-          schemaPath: '/docs/developer/api/schemas/analysis-agent-contract.schema.json'
-        },
-        features: {
-          trichomeAnalysis: !!imageBase64ForAI,
-          visualChangeDetection: true,
-          multiModalAnalysis: true,
-          comprehensiveDiagnostics: true,
-          microNutrientAnalysis: true,
-          pestDiseaseLifecycle: true,
-          harvestReadiness: true,
-          morphologicalAnalysis: true,
-          priorityActions: true,
-          costEstimates: true
-        }
-      },
-      diagnosticCapabilities: {
-        imageAnalysis: !!imageBase64ForAI,
-        visualDiagnostics: imageBase64ForAI && Array.isArray(analysisResult?.imageAnalysis?.visualFindings)
-          ? analysisResult.imageAnalysis.visualFindings
-          : [],
-        textBasedDiagnostics: ['nutrientAnalysis', 'diseaseIdentification', 'environmentalStressDetection'],
-        strainSpecificAnalysis: true,
-        usHempResearchIntegration: true,
-        exactDosageCalculations: true,
-        confidenceScoring: true,
-        treatmentProtocols: true
-      },
-      provider: {
-        used: usedProvider,
-        primary: primaryProvider.provider,
-        available: providerDetection?.all
-          ?.filter((provider: any) => provider.isAvailable)
-          .map((provider: any) => provider.provider) || [],
-        recommendations: primaryProvider.isAvailable ? [] : ['Check LM Studio is running locally', 'Verify OpenClaw Gateway is online'],
-        status: 'ai_analysis'
-      },
-      rateLimit: {
-        limit: MAX_REQUESTS_PER_WINDOW,
-        remaining: rateLimitCheck.remaining || 0,
-        window: RATE_LIMIT_WINDOW / 60000
-      },
-      security: {
-        inputValidation: 'enhanced',
-        sanitization: 'applied',
-        rateLimiting: 'active'
-      }
+      analysisResult,
+      triage,
+      processedImageInfo,
+      processingTime,
+      resolvedLMStudioModel,
+      hasImage: !!imageBase64ForAI,
+      hasSecondaryImage: !!secondaryImageBase64ForAI,
+      usedProvider,
+      primaryProvider,
+      providerDetection,
+      rateLimitCheck,
     });
 
     await persistAndLandAnalyzeResult({
