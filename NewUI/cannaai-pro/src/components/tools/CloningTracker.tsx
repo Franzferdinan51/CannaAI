@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Scissors, Plus, Trash2, Sprout, CheckCircle2, Loader2, RefreshCw, TrendingUp } from 'lucide-react';
 import { apiClient } from '@/lib/api';
+import { confirmDialog } from '@/lib/dialogs';
 
 interface MotherPlant {
   id: string;
@@ -156,7 +157,7 @@ export default function CloningTracker() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm('Delete this clone batch?')) return;
+    if (!(await confirmDialog('Delete this clone batch?', 'Delete'))) return;
     setError(null);
     try {
       await apiClient.delete(`/cloning?id=${encodeURIComponent(id)}`);

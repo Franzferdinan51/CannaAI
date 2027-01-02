@@ -20,6 +20,8 @@ import { Progress } from '@/components/ui/progress';
 import { Link } from 'react-router-dom';
 import { safeLocalStorage } from '@/lib/safe-local-storage';
 import { getLogger } from '@/lib/logger-browser';
+import { confirmDialog } from '@/lib/dialogs';
+import toast from 'react-hot-toast';
 
 interface NutrientRecipe {
   id: string;
@@ -277,7 +279,7 @@ export default function NutrientCalculatorPage() {
 
   const handleSaveRecipe = () => {
     if (!currentRecipe.name.trim()) {
-      alert('Please enter a recipe name');
+      toast.error('Please enter a recipe name');
       return;
     }
 
@@ -307,8 +309,8 @@ export default function NutrientCalculatorPage() {
     setSelectedPreset('');
   };
 
-  const handleDeleteRecipe = (recipeId: string) => {
-    if (confirm('Are you sure you want to delete this recipe?')) {
+  const handleDeleteRecipe = async (recipeId: string) => {
+    if (await confirmDialog('Are you sure you want to delete this recipe?', 'Delete')) {
       const updatedRecipes = savedRecipes.filter(r => r.id !== recipeId);
       setSavedRecipes(updatedRecipes);
 

@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { DollarSign, Plus, Trash2, TrendingUp, TrendingDown, Wallet, Loader2, RefreshCw } from 'lucide-react';
 import { apiClient } from '@/lib/api';
+import { confirmDialog } from '@/lib/dialogs';
 
 interface CostRecord {
   id: string;
@@ -114,7 +115,7 @@ export default function CostsTracker() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm('Delete this cost record?')) return;
+    if (!(await confirmDialog('Delete this cost record?', 'Delete'))) return;
     setError(null);
     try {
       await apiClient.delete(`/costs?id=${encodeURIComponent(id)}`);

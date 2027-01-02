@@ -5,6 +5,7 @@
 
 import { useState, useEffect } from 'react';
 import { getLogger } from '../../lib/logger-browser';
+import toast from 'react-hot-toast';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -83,7 +84,7 @@ export function BackupRestoreWizard({ onClose }: BackupRestoreWizardProps) {
 
       const data = await response.json();
       if (data.success) {
-        alert('Restore completed successfully!');
+        toast.success('Restore completed successfully!');
       }
     } catch (error) {
       getLogger().error('restore_failed', { error: error instanceof Error ? error.message : 'unknown' });

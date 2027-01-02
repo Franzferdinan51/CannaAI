@@ -27,6 +27,7 @@ import {
   YAxis,
 } from 'recharts';
 import { API_ORIGIN } from '../../lib/api-origin';
+import { confirmDialog } from '../../lib/dialogs';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Badge } from '../ui/badge';
@@ -231,7 +232,7 @@ const GrowCommandDashboard: React.FC = () => {
   };
 
   const clearAllAlerts = async () => {
-    if (!window.confirm('Clear all alerts? This cannot be undone.')) return;
+    if (!(await confirmDialog('Clear all alerts? This cannot be undone.'))) return;
     setAlertsBusy(true);
     setAlertMessage(null);
     try {

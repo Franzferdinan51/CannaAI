@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bell, BellRing, Palette, RotateCcw, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { apiClient } from '@/lib/api';
+import { confirmDialog } from '@/lib/dialogs';
 export type SidebarAccent = 'emerald' | 'lime' | 'cyan' | 'amber' | 'violet';
 
 export interface SidebarPrefs {
@@ -274,7 +275,7 @@ export function SidebarAlertsTile() {
   }, [load]);
 
   const clearAlerts = async () => {
-    if (!window.confirm('Clear all alerts? This cannot be undone.')) return;
+    if (!(await confirmDialog('Clear all alerts? This cannot be undone.'))) return;
     setBusy(true);
     setError(null);
     setMessage(null);
